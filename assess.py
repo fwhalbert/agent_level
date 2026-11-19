@@ -211,13 +211,28 @@ def render_report(report, markdown=False):
 
     level = report['current_level']
     anthropic = report['anthropic_evaluation']
+    counts = anthropic['counts']
+    linked = counts.get('session_linked_trials', 0)
+    recorded = counts.get('trials', 0)
+    observed_tools = report.get('tool_observability', {})
     lines = [heading(report.get('report_name', DEFAULT_REPORT_NAME)), '',
+             heading('Acceptance and evidence coverage'),
+             f"Acceptance trials: passed {counts['successful_trials']} / failed {counts['failed_trials']} / "
+             f"unknown {counts['unknown_trials']} / unrun {counts['not_run_trials']}",
+             f"Session links: {linked} / {recorded} ({num(linked / recorded if recorded else None, '{:.1%}')})",
+             f"Log gaps: {observed_tools.get('opaque_orchestrator_calls', 0)} opaque orchestration calls, "
+             f"{observed_tools.get('unparsed_records', 0)} unparsed records, "
+             f"{observed_tools.get('missing_timestamp_records', 0)} missing timestamps",
+             f"Tasks in selected scope: {counts['tasks']}"]
+    if 'discovered_project_task_records' in report:
+        lines.append(f"Project task records discovered across all dates and sources: {report['discovered_project_task_records']}")
+    lines.extend(['',
              f"Current Level : {level_label(level)}  {report['current_level_name']}",
              f"Anthropic    : {anthropic['status_label']} (no L0–L7 level)",
              f"Next Target  : {level_label(report['next_target'])}",
              f"Source       : {report['source']}",
              f"Window       : {report['window']} (UTC)",
-             f"Basis        : {report['assessment_basis']}"]
+             f"Basis        : {report['assessment_basis']}"])
     if report['project_filter']['enabled']:
         lines.append('Project scope: project directory and descendants only (based on log cwd).')
     task_filters = report.get('task_filters', {})
@@ -252,6 +267,8 @@ def render_report(report, markdown=False):
         for category, counts in coverage['categories'].items():
             lines.append(f"- {category}: attempts {counts['attempts']} / passed {counts['passed']} / "
                          f"failed {counts['failed']} / unknown {counts['unknown']}")
+        if coverage.get('bookkeeping_edit_calls_excluded'):
+            lines.append(f"Project COWORK.md-only edits excluded: {coverage['bookkeeping_edit_calls_excluded']}")
     visibility = report.get('tool_observability', {})
     if visibility:
         lines.extend(['', heading('Tool observability'),
@@ -421,6 +438,8 @@ def build_parser():
                    help="Filter task evaluation records by effort; legacy missing values use documented model defaults")
     p.add_argument("--no-auto-evals", action="store_true",
                    help="In project mode, analyze historical logs without reading task evaluation records")
+    p.add_argument('--records-dir', type=Path,
+                   help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or out/agent_level/tasks)')
     p.add_argument("--format", choices=("txt+html", "txt", "text", "md", "json", "html"),
                    default="html", help="Default html (one file); txt+html writes both; text is an alias for txt")
     p.add_argument("--report-name", "--name", default=DEFAULT_REPORT_NAME,
@@ -500,14 +519,14 @@ def main(argv=None, *, default_method='levels') -> int:
         evidence_reader = EvidenceReader(args.evidence_root.expanduser()) if args.evidence_root else None
         if discovery['enabled']:
             from assessment.collection import load_project_evals
-            eval_data, evidence_reader, counts = load_project_evals(project_dir)
+            eval_data, evidence_reader, counts = load_project_evals(project_dir, args.records_dir)
             discovery.update(counts)
         eval_data = filter_evals(eval_data, args.model, args.reasoning_effort)
     except (ValueError, OSError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 2
     if discovery['enabled']:
-        show_progress(f"Found {discovery['files']} project task records covering {discovery['tasks']} tasks")
+        show_progress(f"Discovered {discovery['files']} project record files covering {discovery['tasks']} task records across all dates and sources")
         if discovery.get('diagnostics'):
             print('[warn] ' + DISCOVERY_NOTE, file=sys.stderr)
     sources = ("claude", "codex") if args.source == "all" else (args.source,)
@@ -542,6 +561,12 @@ def main(argv=None, *, default_method='levels') -> int:
         result['self_improvement_evaluation'] = assess_improvement(
             eval_data, evidence_reader, metrics.sources, since, until)
         reports[name] = build_report(metrics, result, since, until, report_name, task_filters)
+        if discovery['enabled']:
+            reports[name]['discovered_project_task_records'] = discovery['tasks']
+    if discovery['enabled']:
+        selected_reports = [reports['combined']] if 'combined' in reports else reports.values()
+        discovery['selected_tasks'] = sum(report['anthropic_evaluation']['counts']['tasks'] for report in selected_reports)
+        show_progress(f"Tasks in selected date, source, and model/effort scope: {discovery['selected_tasks']}")
     for line in render_key_metrics(reports).splitlines():
         show_progress(line)
     download_stem = args.output.stem if args.output and args.output != Path("-") else stem

@@ -7,16 +7,29 @@ import math
 import os
 from pathlib import Path
 import selectors
+import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from assessment.evidence import (MAX_EVIDENCE_BYTES, EvidenceReader, registration_definition,
                                  valid_human_review)
-from assessment.collection import RECORD_DIRECTORY
+from assessment.collection import load_project_evals, record_store, records_directory
+
+
+TEMPLATES = {
+    'script-test': ('1', 'The registered script checks the named behavior and regression cases. '
+                    'Its result applies to those cases in the recorded environment.'),
+    'firmware-build': ('1', 'The registered build verifies the named firmware target and configuration. '
+                        'The result covers the build and declared artifacts. Device behavior requires its own check.'),
+    'device-function': ('1', 'The registered device check verifies the named behavior on the specified hardware '
+                         'and firmware using the declared observations and pass conditions.'),
+}
+SESSION_ENV = {'codex': 'CODEX_SESSION_ID', 'claude': 'AGENT_LEVEL_CLAUDE_SESSION_ID'}
 
 
 def now():
@@ -47,35 +60,45 @@ def start(args):
     if any(not value.strip() for value in (args.model, args.reasoning_effort,
                                            args.harness_version, args.criteria)):
         raise ValueError('model, reasoning effort, harness version and criteria must not be empty')
-    standard = dict(version=args.criteria_version, author=args.criteria_author,
-                    review_source=args.criteria_review_source,
+    review_source = args.criteria_review_source or ('template' if args.template else 'unknown')
+    version = args.criteria_version if args.criteria_version is not None else 'unknown'
+    standard = dict(version=version, author=args.criteria_author,
+                    review_source=review_source,
                     reviewer=args.criteria_reviewer, review_ref=args.criteria_review_ref)
     if any(not value.strip() for value in standard.values()):
         raise ValueError('acceptance standard metadata must not be empty; use unknown when unavailable')
     if standard['review_source'] in ('human', 'independent_model') and standard['reviewer'] == 'unknown':
         raise ValueError('a declared human or independent model review requires a reviewer identity')
     command = args.check[1:] if args.check[:1] == ['--'] else args.check
+    criteria = args.criteria
+    if args.template:
+        if not command or args.criteria_version is not None:
+            raise ValueError('a template needs a check command and supplies its own criteria version')
+        version, scope = TEMPLATES[args.template]
+        standard.update(template=args.template, version=version)
+        criteria = scope + '\n\n' + criteria
+    if args.issue is not None and not args.issue.strip():
+        raise ValueError('issue must not be empty')
     if any(not item.strip() for item in args.session_id):
         raise ValueError('session IDs must not be empty')
-    store = workspace
-    for part in ('.' + args.source, RECORD_DIRECTORY, 'tasks'):
-        store = store / part
-        if store.is_symlink():
-            raise ValueError('record directories must not be symlinks')
-        store.mkdir(mode=0o700, exist_ok=True)
+    session_id = os.environ.get(SESSION_ENV[args.source], '').strip()
+    session_ids = args.session_id or ([session_id] if session_id else [])
+    store = record_store(workspace, records_directory(args.records_dir), create=True)
     task_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
     directory = store / task_id
     directory.mkdir(mode=0o700)
     task = dict(task_id=task_id, repo=str(repo), source=args.source, model=args.model,
                 reasoning_effort=args.reasoning_effort,
                 harness_version=args.harness_version, suite_id='daily', suite_version='1',
-                evaluation_mode='daily', acceptance_criteria=args.criteria,
+                evaluation_mode='daily', acceptance_criteria=criteria,
                 acceptance_standard=standard,
                 required_graders=['acceptance'], planned_trials=1,
                 check_command=command, check_timeout_seconds=args.timeout,
                 trials=[dict(trial_id=task_id + '-1', timestamp=now(), status='running',
                              artifact_id=task_id, transcript_kind='collector_journal', graders=[],
-                             session_ids=list(dict.fromkeys(args.session_id)))])
+                             session_ids=list(dict.fromkeys(session_ids)))])
+    if args.issue is not None:
+        task['issue'] = args.issue.strip()
     frozen = dict(kind='acceptance_registration', frozen_at=now(), definition=registration_definition(task))
     task['acceptance_registration'] = write_json(directory, 'registration.json', frozen)
     task['trials'][0]['acceptance_registration'] = dict(task['acceptance_registration'])
@@ -263,12 +286,13 @@ def review(args):
 def locate(args):
     """Resolve an explicit opaque report reference to a local record directory."""
     from assessment.anthropic import task_reference
-    from assessment.collection import load_project_evals
     workspace = args.workspace.expanduser().resolve(strict=True)
-    data, reader, _ = load_project_evals(workspace)
+    data, reader, _ = load_project_evals(workspace, args.records_dir)
     matches = []
     for task in data['tasks'] if data else []:
-        if task_reference(task) != args.task_ref:
+        matches_record = (task_reference(task) == args.task_ref if args.task_ref is not None
+                          else task.get('issue') == args.issue)
+        if not matches_record:
             continue
         local = reader.task_readers.get(id(task))
         if local is not None:
@@ -276,7 +300,7 @@ def locate(args):
     for value in sorted(set(matches)):
         print(value)
     if not matches:
-        raise ValueError('no locally discoverable record matches that task reference')
+        raise ValueError('no locally discoverable record matches that task reference or issue')
     return 0
 
 
@@ -284,10 +308,9 @@ def review_plan(args):
     """Select all failed/unknown tasks and a reproducible 20% of successful tasks."""
     import random
     from assessment.anthropic import assess
-    from assessment.collection import load_project_evals
     from assessment.logs import Metrics, merge_metrics
     workspace = args.workspace.expanduser().resolve(strict=True)
-    data, reader, _ = load_project_evals(workspace)
+    data, reader, _ = load_project_evals(workspace, args.records_dir)
     report = assess(merge_metrics([Metrics('codex'), Metrics('claude')]), data, evidence_reader=reader)
     mandatory, successful = [], []
     for task in report['task_diagnostics']:
@@ -316,6 +339,67 @@ def review_plan(args):
     return 0
 
 
+def claude_session(_args):
+    env_file = os.environ.get('CLAUDE_ENV_FILE')
+    if env_file:
+        try:
+            event = json.load(sys.stdin)
+        except ValueError:
+            return 0
+        if not isinstance(event, dict) or event.get('hook_event_name') != 'SessionStart':
+            return 0
+        session_id = event.get('session_id')
+        if isinstance(session_id, str) and session_id.strip():
+            with Path(env_file).open('a', encoding='utf-8') as stream:
+                stream.write(f'\nexport {SESSION_ENV["claude"]}={shlex.quote(session_id.strip())}\n')
+    return 0
+
+
+def doctor(args):
+    from auto_eval_session_notice import enabled, has_instructions
+    workspace = args.workspace.expanduser().resolve(strict=True)
+    if not workspace.is_dir():
+        raise ValueError('workspace must be a directory')
+    relative = records_directory(args.records_dir)
+    data, reader, counts = load_project_evals(workspace, relative)
+    source_records = sum(task.get('source') == args.source and id(task) in reader.task_readers
+                         for task in data['tasks']) if data else 0
+    try:
+        store = record_store(workspace, relative, create=True)
+        with tempfile.TemporaryDirectory(dir=store, prefix='.probe-') as probe:
+            Path(probe, 'results.json').write_text('{}', encoding='utf-8')
+        write_error = None
+    except (OSError, ValueError) as exc:
+        write_error = str(exc)
+    ignored = None
+    try:
+        check = subprocess.run(['git', '-C', str(workspace), 'check-ignore', '-q', '--',
+                                str(relative / '.probe' / 'results.json')], capture_output=True, timeout=5)
+        if check.returncode in (0, 1):
+            ignored = check.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if args.source == 'codex':
+        def instruction_file(directory):
+            override = directory / 'AGENTS.override.md'
+            return override if override.is_file() and override.stat().st_size else directory / 'AGENTS.md'
+
+        home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').expanduser()
+        instruction = instruction_file(home)
+        workspace_instructions = any(has_instructions(instruction_file(parent), set())
+                                     for parent in (workspace, *workspace.parents))
+    else:
+        home = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser()
+        instruction = home / 'CLAUDE.md'
+        workspace_instructions = enabled(workspace)
+    print(json.dumps(dict(source=args.source, records_dir=str(workspace / relative), writable=write_error is None,
+                          write_error=write_error, git_ignored=ignored, workspace_instructions_found=workspace_instructions,
+                          global_instructions_found=has_instructions(instruction, set()),
+                          session_id_available=bool(os.environ.get(SESSION_ENV[args.source], '').strip()),
+                          discoverable_source_records=source_records, discovery=counts), indent=2))
+    return 2 if write_error else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -328,12 +412,14 @@ def main(argv=None):
                        help='actual effort for this run, or unknown when unavailable')
     begin.add_argument('--harness-version', default='unknown')
     begin.add_argument('--criteria', required=True)
-    begin.add_argument('--criteria-version', default='unknown')
+    begin.add_argument('--criteria-version')
     begin.add_argument('--criteria-author', default='unknown')
-    begin.add_argument('--criteria-review-source', choices=('human', 'independent_model', 'template', 'self', 'unknown'), default='unknown')
+    begin.add_argument('--criteria-review-source', choices=('human', 'independent_model', 'template', 'self', 'unknown'))
     begin.add_argument('--criteria-reviewer', default='unknown')
     begin.add_argument('--criteria-review-ref', default='unknown')
-    begin.add_argument('--session-id', action='append', default=[], help='explicit associated session ID; repeat for multi-session work')
+    begin.add_argument('--session-id', action='append', default=[], help='override the session environment; repeat for multi-session work')
+    begin.add_argument('--template', choices=tuple(TEMPLATES), help='freeze a versioned acceptance template alongside task criteria')
+    begin.add_argument('--issue', help='shared issue identifier for separate attempts')
     begin.add_argument('--timeout', type=float, default=300)
     begin.add_argument('check', nargs=argparse.REMAINDER, help='acceptance argv after --; no implicit shell')
     end = commands.add_parser('finish', help='execute the registered acceptance command and save evidence')
@@ -347,14 +433,22 @@ def main(argv=None):
     audit.add_argument('--review-file', type=Path, required=True)
     lookup = commands.add_parser('locate', help='read-only lookup of an opaque task reference in local records')
     lookup.add_argument('--workspace', type=Path, required=True)
-    lookup.add_argument('--task-ref', required=True)
+    selector = lookup.add_mutually_exclusive_group(required=True)
+    selector.add_argument('--task-ref')
+    selector.add_argument('--issue')
     plan = commands.add_parser('review-plan', help='read-only seeded sample: all failed/unknown tasks plus 20% successful tasks')
     plan.add_argument('--workspace', type=Path, required=True)
     plan.add_argument('--seed', type=int, required=True, help='explicit reproducible sampling seed')
+    health = commands.add_parser('doctor', help='check recording permissions, instructions and local evidence discovery')
+    health.add_argument('--workspace', type=Path, default=Path.cwd())
+    health.add_argument('--source', choices=tuple(SESSION_ENV), default='codex')
+    commands.add_parser('claude-session', help='export the Claude Code SessionStart session ID to its Bash environment')
+    for command_parser in (begin, lookup, plan, health):
+        command_parser.add_argument('--records-dir', type=Path, help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or out/agent_level/tasks)')
     args = parser.parse_args(argv)
     try:
         return {'start': start, 'finish': finish, 'review': review, 'locate': locate,
-                'review-plan': review_plan}[args.action](args)
+                'review-plan': review_plan, 'doctor': doctor, 'claude-session': claude_session}[args.action](args)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         print(f'[error] {exc}', file=sys.stderr)
         return 2

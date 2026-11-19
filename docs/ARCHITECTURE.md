@@ -38,10 +38,10 @@ before format validation. Rejected records with usable task identities stay in
 the task results with unknown outcomes; unreadable or unassigned records cannot
 enter task denominators. Explicit imports still require a valid top-level schema.
 
-The recorder writes `.codex/agent_level/tasks/` or `.claude/agent_level/tasks/`.
-Discovery reads these directories only. Bootstrap does not create or modify
-`.gitignore`; ignore rules belong to the target project. CLI and distribution
-names remain `agent-level`.
+The recorder defaults to `out/agent_level/tasks/` in the workspace. Discovery
+includes a configured workspace-relative store, the default store, and the legacy
+`.codex/agent_level/tasks/` and `.claude/agent_level/tasks/` directories. Ignore
+rules belong to the target project. CLI and distribution names remain `agent-level`.
 
 The analyzer reads data only; it never executes logged commands or imported
 artifacts. Only `record finish` runs a pre-registered acceptance command. The

@@ -285,6 +285,8 @@ def assess(metrics, data=None, since=None, until=None, k=3, evidence_reader=None
                                ('recorded', 'frozen', 'version_recorded', 'author_recorded', 'reviewed')})
         task_diag = dict(task_ref=task_reference(task), group_id=_opaque('group', key[:-1]),
                          acceptance_standard=standard, trials=[])
+        if registration_ok and _text(task.get('issue')):
+            task_diag['issue_ref'] = _opaque('issue', (task.get('repo'), task['issue']))
         counts['tasks'] += 1
         counts['defined_tasks'] += int(ready)
         counts['expected_trials'] += expected

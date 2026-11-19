@@ -43,7 +43,7 @@ agent-level-assess --project-dir /path/to/workspace -o reports/workspace-history
 agent-level-assess --project-dir /path/to/workspace/repos/example-project --days 30
 ```
 
-Project matching uses log `cwd` in the selected directory and descendants. It excludes similarly named siblings and diagnoses records with no working directory; it does not guess from transcript text. Codex updates the directory at `turn_context`; Claude uses the recorded directory and carries it forward within a file. Project mode skips the global Claude stats cache. It finds `.codex/agent_level/tasks/*/results.json` and `.claude/agent_level/tasks/*/results.json` in the project or ancestors, filters by task `repo`, and checks local evidence. `--no-auto-evals` keeps only log analysis. `--eval-results` cannot be combined with project mode, preventing accidental import of another project's task data.
+Project matching uses log `cwd` in the selected directory and descendants. It excludes similarly named siblings and diagnoses records with no working directory; it does not guess from transcript text. Codex updates the directory at `turn_context`; Claude uses the recorded directory and carries it forward within a file. Project mode skips the global Claude stats cache. It discovers the configured, default, and legacy [evidence stores](SETUP.md#direct-source-commands) in the project or ancestors, filters by task `repo`, and checks local evidence. `--no-auto-evals` keeps only log analysis. `--eval-results` cannot be combined with project mode, preventing accidental import of another project's task data.
 
 HTML includes “Historical activity · Completion signals”; JSON uses `anthropic_evaluation.historical_activity`:
 
@@ -103,7 +103,7 @@ Protocol 1.0 and tasks without a mode are interpreted as `controlled`, retaining
 | `duration_seconds`, `human_interventions` | Optional finite nonnegative numbers; missing is not zero |
 | `review_ref` | Optional human review of the execution trace |
 | `human_reviews` | Optional typed, hash-linked retrospective review array; never changes the acceptance verdict |
-| `session_ids` | Optional explicit associated log session IDs; not guessed or displayed in aggregate reports |
+| `session_ids` | Associated log session IDs from the provider environment or explicit registration, kept local |
 | `failure_reason` | Optional fixed reason code for failed or incomplete execution |
 
 ### Frozen standards and retrospective human review

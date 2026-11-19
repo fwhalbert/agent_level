@@ -1,12 +1,14 @@
 """Read project-local daily records and verify each record's own evidence root."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 
 from .evidence import EvidenceCache, EvidenceReader, MAX_EVIDENCE_BYTES
 from .history import project_matches
 
-RECORD_DIRECTORY = 'agent_level'
+DEFAULT_RECORDS_DIR = Path('out/agent_level/tasks')
+LEGACY_RECORDS_DIRS = (Path('.codex/agent_level/tasks'), Path('.claude/agent_level/tasks'))
 
 DISCOVERY_NOTE = ('Task record discovery is partial. Identifiable rejected tasks remain unknown; '
                   'unreadable or unassigned records cannot be included in task denominators.')
@@ -39,18 +41,36 @@ class ProjectEvidenceReader:
         return reader.diagnose_incomplete(trial) if reader is not None else 'evidence_missing'
 
 
-def load_project_evals(project_dir):
+def records_directory(value=None):
+    relative = Path(value if value is not None else os.environ.get('AGENT_LEVEL_RECORDS_DIR', DEFAULT_RECORDS_DIR))
+    if relative.is_absolute() or not relative.parts or '..' in relative.parts:
+        raise ValueError('records directory must be a nonempty workspace-relative path without ..')
+    return relative
+
+
+def record_store(workspace, relative, *, create=False):
+    store = workspace
+    for part in relative.parts:
+        store = store / part
+        if store.is_symlink():
+            raise ValueError('record directories must not be symlinks')
+        if create:
+            store.mkdir(mode=0o700, exist_ok=True)
+    return store
+
+
+def load_project_evals(project_dir, records_dir=None):
     project = Path(project_dir).resolve()
     data = {'schema_version': '1.1', 'tasks': []}
     reader = ProjectEvidenceReader()
     files = 0
     diagnostics = Counter()
     unknown_records = 0
-    stores = (parent / agent_dir / RECORD_DIRECTORY / 'tasks'
-              for parent in (project,) + tuple(project.parents)
-              for agent_dir in ('.codex', '.claude'))
-    for store in stores:
-        if any(path.is_symlink() for path in (store, store.parent, store.parent.parent)):
+    relatives = dict.fromkeys((records_directory(records_dir), DEFAULT_RECORDS_DIR, *LEGACY_RECORDS_DIRS))
+    for parent, relative in ((parent, relative) for parent in (project, *project.parents) for relative in relatives):
+        try:
+            store = record_store(parent, relative)
+        except ValueError:
             diagnostics['invalid_task_stores'] += 1
             continue
         if not store.is_dir():

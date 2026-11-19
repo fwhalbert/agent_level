@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import patch
 
@@ -27,12 +28,13 @@ class TestDailyRecorder(TempCase):
             code = recorder.main(args)
         return code, output.getvalue().strip(), error.getvalue()
 
-    def start(self, command=None, source='codex', timeout=10, model='test-model', effort=None):
+    def start(self, command=None, source='codex', timeout=10, model='test-model', effort=None, extra=()):
         args = ['start', '--repo', str(self.repo), '--workspace', str(self.workspace),
                 '--source', source, '--model', model, '--criteria', 'Run the specified check',
                 '--timeout', str(timeout)]
         if effort is not None:
             args += ['--reasoning-effort', effort]
+        args += extra
         if command is not None:
             args += ['--'] + command
         code, output, error = self.invoke(args)
@@ -52,7 +54,7 @@ class TestDailyRecorder(TempCase):
                 directory = self.start([sys.executable, '-c',
                                         'from pathlib import Path; import sys; '
                                         'print(Path.cwd()); sys.exit(sys.argv[1] == "7")', str(exit_code)], source)
-                self.assertEqual(directory.parent, self.workspace / f'.{source}/agent_level/tasks')
+                self.assertEqual(directory.parent, self.workspace / 'out/agent_level/tasks')
                 code, _, error = self.finish(directory)
                 self.assertEqual(code, 0 if exit_code == 0 else 1, error)
                 report, _ = self.assessment(self.repo, source)
@@ -63,6 +65,79 @@ class TestDailyRecorder(TempCase):
                 self.assertIsNone(report['groups'][0]['pass_at_k'])
         _, counts = self.assessment()
         self.assertEqual(counts, {'files': 2, 'tasks': 2})
+
+    def test_configured_store_and_session_defaults_and_overrides(self):
+        environment = {'AGENT_LEVEL_RECORDS_DIR': 'local/evidence', 'CODEX_SESSION_ID': 'codex-session',
+                       'AGENT_LEVEL_CLAUDE_SESSION_ID': 'claude-session'}
+        with patch.dict('os.environ', environment):
+            codex = self.start()
+            claude = self.start(source='claude')
+            override = self.start(extra=['--records-dir', 'out/agent_level/tasks',
+                                         '--session-id', 'first', '--session-id', 'second'])
+            _, counts = self.assessment()
+            self.assertEqual(counts['tasks'], 3)
+        for directory, session_ids in ((codex, ['codex-session']), (claude, ['claude-session']),
+                                       (override, ['first', 'second'])):
+            task = json.loads((directory / 'results.json').read_text())['tasks'][0]
+            self.assertEqual(task['trials'][0]['session_ids'], session_ids)
+        self.assertEqual(codex.parent, self.workspace / 'local/evidence')
+        self.assertEqual(override.parent, self.workspace / 'out/agent_level/tasks')
+        self.assertEqual(load_project_evals(self.repo, 'local/evidence')[2]['tasks'], 3)
+
+    def test_template_is_frozen_and_issue_groups_separate_attempts(self):
+        args = ['--template', 'script-test', '--issue', 'PRIVATE_ISSUE']
+        checks = [[sys.executable, '-c', 'import sys; sys.exit(1)'],
+                  [sys.executable, '-c', 'assert 2 + 2 == 4']]
+        attempts = [self.start(command, extra=args) for command in checks]
+        for directory, status in zip(attempts, (1, 0)):
+            self.assertEqual(self.finish(directory)[0], status)
+            ledger = json.loads((directory / 'results.json').read_text())['tasks'][0]
+            standard = ledger['acceptance_standard']
+            self.assertEqual((standard['template'], standard['version'], standard['review_source']),
+                             ('script-test', '1', 'template'))
+            self.assertIn('regression cases', ledger['acceptance_criteria'])
+            self.assertIn('Run the specified check', ledger['acceptance_criteria'])
+        report, _ = self.assessment()
+        tasks = report['task_diagnostics']
+        self.assertEqual(len({row['issue_ref'] for row in tasks}), 1)
+        self.assertEqual({row['task_status'] for row in tasks}, {'success', 'failure'})
+        self.assertNotIn('PRIVATE_ISSUE', json.dumps(report))
+        code, output, _ = self.invoke(['locate', '--workspace', str(self.workspace), '--issue', 'PRIVATE_ISSUE'])
+        self.assertEqual(code, 0)
+        self.assertEqual(set(output.splitlines()), {str(directory) for directory in attempts})
+        registration = attempts[0] / 'results.json'
+        data = json.loads(registration.read_text())
+        data['tasks'][0]['issue'] = 'DIFFERENT_ISSUE'
+        registration.write_text(json.dumps(data))
+        self.assertEqual(self.assessment()[0]['counts']['unknown_trials'], 1)
+
+    def test_claude_session_hook_exports_shell_safe_value(self):
+        env_file = self.root / 'session.sh'
+        env_file.write_text('export OTHER=preserved\n')
+        session_id = 'some $literal; "session"'
+        event = {'hook_event_name': 'SessionStart', 'source': 'resume', 'session_id': session_id}
+        with patch.dict('os.environ', {'CLAUDE_ENV_FILE': str(env_file)}), patch('sys.stdin', io.StringIO(json.dumps(event))):
+            self.assertEqual(self.invoke(['claude-session']), (0, '', ''))
+        result = subprocess.check_output(['bash', '-c', 'source "$1" && printf "%s|%s" "$OTHER" "$AGENT_LEVEL_CLAUDE_SESSION_ID"',
+                                          'bash', str(env_file)], text=True)
+        self.assertEqual(result, 'preserved|' + session_id)
+
+    def test_doctor_probes_store_and_discovers_records(self):
+        directory = self.start()
+        subprocess.run(['git', 'init', '-q'], cwd=self.workspace, check=True)
+        (self.workspace / '.gitignore').write_text('/out/agent_level/\n')
+        (self.workspace / 'AGENTS.md').write_text('<!-- agent-level:task-evidence:start -->\n'
+                                                '<!-- agent-level:task-evidence:end -->\n')
+        with patch.dict('os.environ', {'CODEX_HOME': str(self.root / 'unused'), 'CODEX_SESSION_ID': 'local-codex'}):
+            code, output, error = self.invoke(['doctor', '--workspace', str(self.workspace)])
+        self.assertEqual(code, 0, error)
+        diagnostics = json.loads(output)
+        self.assertTrue(diagnostics['writable'])
+        self.assertTrue(diagnostics['git_ignored'])
+        self.assertTrue(diagnostics['workspace_instructions_found'])
+        self.assertTrue(diagnostics['session_id_available'])
+        self.assertEqual(diagnostics['discoverable_source_records'], 1)
+        self.assertEqual(list(directory.parent.iterdir()), [directory])
 
     def test_model_and_effort_are_separate_recorded_conditions(self):
         directory = self.start([sys.executable, '-c', 'print("checked")'],
@@ -220,7 +295,7 @@ class TestDailyRecorder(TempCase):
         self.assertEqual(json.loads(result)['error'], 'acceptance timed out')
 
     def test_record_store_cannot_be_a_symlink(self):
-        (self.workspace / '.codex').symlink_to(self.root, target_is_directory=True)
+        (self.workspace / 'out').symlink_to(self.root, target_is_directory=True)
         code, _, error = self.invoke(['start', '--repo', str(self.repo), '--workspace', str(self.workspace),
                                      '--source', 'codex', '--model', 'test', '--criteria', 'test'])
         self.assertEqual(code, 2)

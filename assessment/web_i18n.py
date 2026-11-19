@@ -6,6 +6,16 @@ from .references import METHOD_NOTE
 
 
 ZH = {
+    'Acceptance and evidence coverage': '验收与证据覆盖',
+    'No acceptance records in this scope.': '所选范围内没有验收记录。',
+    'Issue reference: {reference}': '问题引用：{reference}',
+    'Unrun / Not supplied: {count}': '未执行或未提供：{count}',
+    'Trials linked to sessions': '已关联会话的验收记录',
+    '{linked} / {recorded} recorded trials': '已记录的 {recorded} 次验收中有 {linked} 次关联了会话',
+    'Tasks in selected scope: {count}': '所选范围内的任务：{count}',
+    'Project task records across all dates and sources: {count}': '所有日期和来源的项目任务记录：{count}',
+    'Log gaps: {opaque} opaque orchestration calls · {unparsed} unparsed records · {undated} missing timestamps': '日志缺口：{opaque} 次编排未完整展开 · {unparsed} 条记录未解析 · {undated} 条缺少时间戳',
+    'Project COWORK.md-only edits excluded: {count}': '已排除仅修改项目 COWORK.md 的操作：{count}',
     'Task record discovery is partial. Identifiable rejected tasks remain unknown; unreadable or unassigned records cannot be included in task denominators.': '任务记录发现不完整。可归属的被拒绝任务仍计为未知；无法读取或归属的记录无法纳入任务统计分母。',
     'Rejected task records': '被拒绝的任务记录',
     'Unreadable task records': '无法读取的任务记录',

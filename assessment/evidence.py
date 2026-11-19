@@ -25,7 +25,10 @@ REVIEW_SELECTIONS = ('all_failure', 'all_unknown', 'random_success', 'targeted')
 
 
 def registration_definition(task):
-    return {field: task.get(field) for field in REGISTRATION_FIELDS}
+    definition = {field: task.get(field) for field in REGISTRATION_FIELDS}
+    if 'issue' in task:
+        definition['issue'] = task['issue']
+    return definition
 
 
 def valid_human_review(review):

@@ -29,8 +29,31 @@ checkout available and rerun setup after moving it. macOS Python 3.9 supplied by
 Apple's Command Line Tools is supported. Quote paths containing spaces.
 
 For Claude Code, add the same reference to `~/.claude/CLAUDE.md` manually.
-Codex setup does not change Claude configuration. The optional session notice
-script only checks workspace instructions; it is not needed for global recording.
+To provide the current session ID to the recorder, merge this entry into the
+`SessionStart` hooks in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"/absolute/path/to/agent_level/agent-level\" record claude-session",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook exports the supplied session ID into Claude Code's Bash environment.
+Start a new session and check `session_id_available` with `doctor --source claude`.
+Preserve unrelated hooks and settings when replacing an older Agent Level notice hook.
+[Claude Code SessionStart reference](https://code.claude.com/docs/en/hooks#sessionstart).
 
 ## Direct source commands
 
@@ -47,10 +70,22 @@ registering hooks or modifying instructions. With no `--project-dir`, the public
 CLI assesses the current directory. The recording commands are documented in
 [the task evidence workflow](../AGENTS.md).
 
-Records stay under the evaluated workspace's `.codex/agent_level/tasks/` or
-`.claude/agent_level/tasks/`, not the tool checkout or global configuration directory.
-Keep these evidence directories local and ignored by Git. Setup does not change
-`.gitignore`. Captured acceptance output may contain sensitive information.
+New records default to `<workspace>/out/agent_level/tasks/`. Use `--records-dir`
+on `record start`, `record locate`, `record review-plan`, `doctor`, and report
+commands to select a different workspace-relative directory. Set
+`AGENT_LEVEL_RECORDS_DIR` to share that setting across commands. Reports and
+lookup also discover the default store and old `.codex/agent_level/tasks/` and
+`.claude/agent_level/tasks/` directories. Keep the configured directory Git-ignored.
+Captured acceptance output may contain sensitive information.
+
+```bash
+python3 /absolute/path/to/agent_level/agent-level doctor --workspace "/path/to/your project" --source codex
+```
+
+`doctor` makes a temporary write in the configured store and removes the probe.
+It reports Git ignore status, matching instruction files or references, session ID
+availability, and discoverable records. Verify actual instruction loading inside
+the client. Existing task paths still work with `record finish` and `record review`.
 
 ## Migration from project installation
 

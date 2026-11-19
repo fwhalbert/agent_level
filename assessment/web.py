@@ -63,6 +63,7 @@ select{color:var(--ink);background:white;padding:7px 10px;border:1px solid #bfc3
 .metric{min-width:0;padding:0 20px;border-left:1px solid var(--line)}.metric:first-child{padding-left:0;border-left:0}.metric:last-child{padding-right:0}.metric .value{font-size:36px;line-height:1.3;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin:5px 0;overflow-wrap:anywhere}
 .metric .label{font-size:13px;font-weight:600}.metric .foot{font-size:12px;color:var(--muted);line-height:1.5}.metric.success .value{color:var(--green)}.metric.failure .value{color:var(--red)}.metric.warning .value{color:var(--amber)}
 .metric-grid.secondary .value{font-size:26px}.metric-grid.secondary{border-top:0;padding-top:0}
+.evidence-overview{margin-bottom:28px}.evidence-overview .metric-grid{margin-bottom:12px}
 .card{border-top:1px solid var(--line);padding:24px 0;margin-top:24px}.columns{display:grid;grid-template-columns:1.2fr 1fr;gap:40px}.columns>div{min-width:0}.columns .card{margin-top:0}
 .ladder{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));margin:20px 0 0;gap:8px}.rung{border:0;border-top:3px solid var(--line);background:transparent;text-align:left;padding:10px 8px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.rung b{font-size:18px;display:block;color:var(--ink);margin-bottom:4px}.rung.achieved{border-color:var(--green);color:var(--green)}.rung.achieved b{color:var(--green)}.rung.current{background:#e7f6f0;box-shadow:inset 0 0 0 1px #81c9b2}.rung[aria-expanded=true]{outline:2px solid var(--line);outline-offset:2px}.rung-state{display:block;font-size:11px;margin-top:8px}.rung-state:after{content:' ▾'}.rung[aria-expanded=true] .rung-state:after{content:' ▴'}
 .level-branch{margin:20px 0 0;padding:16px 20px;border-left:2px solid var(--line);background:#fafbfa}.level-branch h3{margin:0 0 8px}.level-branch .check{position:relative;margin-left:8px;padding-left:18px;border-left:1px solid var(--line)}.level-branch .check:before{content:'';position:absolute;left:0;top:20px;width:12px;border-top:1px solid var(--line)}
@@ -187,7 +188,7 @@ def _panel(name, report):
              'Log behavior candidate · Not a capability certification')
     next_level = report['next_target']
     p = [f'<section role="tabpanel" id="panel-{e(name)}" aria-labelledby="tab-{e(name)}" tabindex="0">',
-         _period(report), '<div data-method-view="levels">',
+         _period(report), _evidence_overview(report), '<div data-method-view="levels">',
          '<div class="hero"><div><div class="eyebrow">' + t('ENGINEERING LEVELS / {source}', source=pair(LABELS[name])) + '</div>',
          f'<div class="level"><span class="level-code">L{level}</span><small>{t(title)}</small></div>',
          f'<span class="badge">{t(badge)}</span></div>',
@@ -237,6 +238,31 @@ def _panel(name, report):
     return ''.join(p)
 
 
+def _evidence_overview(report):
+    acceptance = report['anthropic_evaluation']
+    counts = acceptance['counts']
+    recorded, linked = counts.get('trials', 0), counts.get('session_linked_trials', 0)
+    visibility = report.get('tool_observability', {})
+    parts = ['<section class="evidence-overview"><h2>' + t('Acceptance and evidence coverage') + '</h2>',
+             '<div class="metric-grid">',
+             _metric('Success', counts['successful_trials'], 'All required graders passed', tone='success'),
+             _metric('Failure', counts['failed_trials'], 'Explicit acceptance failure', tone='failure'),
+             _metric('Unknown', counts['unknown_trials'], 'Unrun / Not supplied: {count}', count=counts['not_run_trials']),
+             _metric('Trials linked to sessions', _percent(linked / recorded if recorded else None),
+                     '{linked} / {recorded} recorded trials', linked=linked, recorded=recorded), '</div>']
+    scope = t('Tasks in selected scope: {count}', count=counts['tasks'])
+    if 'discovered_project_task_records' in report:
+        scope += ' · ' + t('Project task records across all dates and sources: {count}', count=report['discovered_project_task_records'])
+    parts.append('<p class="muted">' + scope + '</p>')
+    if acceptance.get('evidence_basis') == 'logs_only':
+        parts.append('<p class="muted">' + t('No acceptance records in this scope.') + '</p>')
+    parts.append('<p class="muted">' + t('Log gaps: {opaque} opaque orchestration calls · {unparsed} unparsed records · {undated} missing timestamps',
+                                         opaque=visibility.get('opaque_orchestrator_calls', 0),
+                                         unparsed=visibility.get('unparsed_records', 0),
+                                         undated=visibility.get('missing_timestamp_records', 0)) + '</p></section>')
+    return ''.join(parts)
+
+
 def _verification_panel(report):
     coverage = report.get('verification_coverage')
     visibility = report.get('tool_observability')
@@ -260,6 +286,9 @@ def _verification_panel(report):
                               failed=coverage['final_edit_verification_failed_sessions'],
                               unknown=coverage['final_edit_verification_unknown_sessions']) + '</p>',
                       '<p class="method">' + t('A later edit invalidates earlier verification coverage. A successful tool return does not prove requirement coverage or task acceptance.') + '</p>'])
+        if coverage.get('bookkeeping_edit_calls_excluded'):
+            parts.append('<p class="method">' + t('Project COWORK.md-only edits excluded: {count}',
+                         count=coverage['bookkeeping_edit_calls_excluded']) + '</p>')
     if visibility:
         expanded, calls = visibility['expanded_orchestrator_calls'], visibility['orchestrator_calls']
         parts.extend(['<h3>' + t('Tool observability') + '</h3>',
@@ -403,7 +432,7 @@ def _anthropic_panel(report):
 
 
 def _public_ref(value):
-    return value if isinstance(value, str) and re.fullmatch(r'(group|task|trial)-[0-9a-f]{16}', value) else '—'
+    return value if isinstance(value, str) and re.fullmatch(r'(group|task|trial|issue)-[0-9a-f]{16}', value) else '—'
 
 
 def _review_panel(report):
@@ -449,6 +478,9 @@ def _review_panel(report):
         parts.append('<details class="card task-diagnostics"><summary>' + t('Task diagnostics · Stable diagnostic references') + '</summary>')
         for task in tasks:
             parts.append('<h3>' + e(_public_ref(task.get('task_ref'))) + ' · ' + e(_public_ref(task.get('group_id'))) + '</h3>')
+            if 'issue_ref' in task:
+                parts.append('<p class="method">' + t('Issue reference: {reference}',
+                             reference=_public_ref(task['issue_ref'])) + '</p>')
             standard = task.get('acceptance_standard', {})
             parts.append('<p class="method">' + t('Acceptance frozen: {frozen} · Review source: {source} · Reviewer recorded: {reviewed}',
                          frozen=pair('Yes' if standard.get('frozen') else 'No'),

@@ -9,6 +9,9 @@ JSON reports expose `verification_coverage` and `tool_observability`; HTML,
 text and Markdown show the same observations.
 
 - `edited_sessions` counts sessions with visible edit calls in the selected scope.
+  The final-edit metric excludes calls whose known paths only target the selected
+  project's root `COWORK.md`. Mixed or unknown paths still count. The legacy
+  engineering-level signals retain all visible edit calls.
 - `final_edit_verified_sessions` requires a recognized build/test invocation after
   the last observed edit in the same source and session. `edit → test → edit`
   retains the older engineering-session signal but has no final-edit coverage.
@@ -80,9 +83,24 @@ agent-level record start \
 
 Use actual known values. Review source may be `human`, `independent_model`,
 `template`, `self` or `unknown`; a declaration does not prove review happened or
-that an independent model is correct. `--criteria-review-ref` can record the
-review's local reference. Repeat `--session-id` when explicitly associating several
-sessions with the task; it is never guessed from transcript text.
+that an independent model is correct. `--criteria-review-ref` can record the review's
+local reference. Codex reads `CODEX_SESSION_ID` and Claude Code reads the value
+provided by the [SessionStart hook](SETUP.md#global-codex-configuration). Explicit
+`--session-id` values override the environment and can be repeated to link multiple sessions.
+
+Use one of these templates with concrete `--criteria` plus the corresponding
+command after `--`. The registered plan freezes the template name, version,
+criteria, and command.
+
+| `--template` | What to specify for `dot_ws` |
+| --- | --- |
+| `script-test` | Name the test cases and behavior. Use the workspace Python environment and the relevant test target. |
+| `firmware-build` | Name the firmware target, configuration, and required artifacts. Run the workspace build wrapper. |
+| `device-function` | Identify the hardware and firmware, stimulus, observations, and pass thresholds. Use the authorized device check. |
+
+Reuse `--issue` across distinct attempts. Each attempt keeps its own verdict.
+The report uses an opaque issue reference. Use `record locate --workspace PATH
+--issue ISSUE` to find the associated local attempts.
 
 New registrations retain a hash-linked frozen plan. Finish checks that the
 registered criteria, command and scoring conditions have not changed before

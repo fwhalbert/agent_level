@@ -115,6 +115,9 @@ class TestProjectEvidence(TempCase):
         self.assertEqual(bundle['reports']['codex']['anthropic_evaluation']['counts']['successful_trials'], 1)
         self.assertEqual(bundle['task_filters'], {'model': 'GPT-6-SOL', 'reasoning_effort': 'medium'})
         self.assertEqual(bundle['project_task_records']['tasks'], 3)
+        self.assertEqual(bundle['project_task_records']['selected_tasks'], 1)
+        self.assertIn('3 task records across all dates and sources', error)
+        self.assertIn('Tasks in selected date, source, and model/effort scope: 1', error)
         code, output, error = self.cli(args + ['--effort', 'xhigh'])
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['reports']['codex']['anthropic_evaluation']['counts']

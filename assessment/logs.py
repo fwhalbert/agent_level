@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shlex
 from collections import Counter
@@ -291,11 +292,13 @@ class Metrics:
         self.diagnostics = Counter()
         self.history = History()
         self.project_filtered = False
+        self.project_dir = None
         self.edit_calls = 0
         self.engineering_sessions = set()
         self._edited_sessions = {}
         self.edited_sessions = set()
         self._final_edits = {}
+        self.bookkeeping_edit_calls = 0
         self._verification_events = {}
         self._event_sequence = 0
         self._orchestrators = set()
@@ -441,7 +444,36 @@ KNOWN_TOOLS = EDIT_TOOLS | SHELL_TOOLS | DELEGATION_TOOLS | {
 }
 
 
-def _tool(m, name, inp, sid, sidechain, ts=None, call_id=None):
+PATCH_FILE = re.compile(r'^\*\*\* (?:(?:Add|Delete|Update) File|Move to): (.+)$', re.MULTILINE)
+
+
+def _bookkeeping_edit(project, name, inp, cwd):
+    if project is None:
+        return False
+    if isinstance(inp, dict):
+        cwd = inp.get('workdir', cwd)
+    if name == 'apply_patch':
+        patch = (inp.get('patch') or inp.get('input') or inp.get('command')) if isinstance(inp, dict) else inp
+        paths = PATCH_FILE.findall(patch) if isinstance(patch, str) and patch.startswith('*** Begin Patch\n') else []
+    elif isinstance(inp, dict):
+        paths = [inp.get('file_path') or inp.get('notebook_path')]
+    else:
+        paths = []
+    ledger = project / 'COWORK.md'
+    for target in paths:
+        if not isinstance(target, str) or not target or '\x00' in target:
+            return False
+        path = Path(target)
+        if not path.is_absolute():
+            if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+                return False
+            path = Path(cwd) / path
+        if Path(os.path.normpath(path)) != ledger:
+            return False
+    return bool(paths)
+
+
+def _tool(m, name, inp, sid, sidechain, ts=None, call_id=None, cwd=None):
     name = name.rsplit('.', 1)[-1] if isinstance(name, str) else 'other_tool'
     name = name if name in KNOWN_TOOLS else 'other_tool'
     m.tools[name] += 1
@@ -453,9 +485,12 @@ def _tool(m, name, inp, sid, sidechain, ts=None, call_id=None):
         m.edit_calls += 1
         m._edited_sessions[sid] = ts
         m.edited_sessions.add(sid)
-        previous = m._final_edits.get(sid)
-        if previous is None or ts is None or previous[0] is None or order > previous:
-            m._final_edits[sid] = order
+        if _bookkeeping_edit(m.project_dir, name, inp, cwd):
+            m.bookkeeping_edit_calls += 1
+        else:
+            previous = m._final_edits.get(sid)
+            if previous is None or ts is None or previous[0] is None or order > previous:
+                m._final_edits[sid] = order
     if name == 'exec':
         key = (sid, call_id) if isinstance(call_id, str) and call_id else (sid, m._event_sequence)
         m._orchestrators.add(key)
@@ -493,13 +528,12 @@ def verification_coverage(m):
         verdict = m.history.results.get(key)
         categories[category]['attempts'] += 1
         categories[category]['passed' if verdict is True else 'failed' if verdict is False else 'unknown'] += 1
-    for sid in m.edited_sessions:
-        edit = m._final_edits.get(sid)
+    for sid, edit in m._final_edits.items():
         events = events_by_session.get(sid, [])
         if not events:
             counts['without_verification'] += 1
             continue
-        if edit is None or edit[0] is None or any(order[0] is None for order, _ in events):
+        if edit[0] is None or any(order[0] is None for order, _ in events):
             counts['unknown'] += 1
             counts['order_unknown'] += 1
             continue
@@ -511,9 +545,10 @@ def verification_coverage(m):
         _, latest = max(after)
         verdict = m.history.results.get(latest)
         counts['passed' if verdict is True else 'failed' if verdict is False else 'unknown'] += 1
-    denominator = len(m.edited_sessions)
+    denominator = len(m._final_edits)
     return {
         'edited_sessions': denominator,
+        'bookkeeping_edit_calls_excluded': m.bookkeeping_edit_calls,
         'any_edit_then_verify_sessions': len(m.engineering_sessions),
         'final_edit_verified_sessions': counts['verified'],
         'final_edit_verification_passed_sessions': counts['passed'],
@@ -620,6 +655,7 @@ def scan(claude_dir: Path, since=None, until=None, project_dir=None, progress=No
     m = Metrics('claude')
     m.project_filtered = project_dir is not None
     project_dir = Path(project_dir).expanduser().resolve() if project_dir is not None else None
+    m.project_dir = project_dir
     seen = set()
     message_usage = {}
     for path in _paths(claude_dir / 'projects', '*.jsonl', m):
@@ -702,7 +738,7 @@ def scan(claude_dir: Path, since=None, until=None, project_dir=None, progress=No
             for block in content:
                 if isinstance(block, dict) and block.get('type') == 'tool_use':
                     _tool(m, block.get('name'), block.get('input'), sid, sidechain, ts,
-                          block.get('id'))
+                          block.get('id'), cwd)
         m.files_with_data += int(has_data)
         m.subagent_files += int(has_sidechain)
     if project_dir is None:
@@ -934,7 +970,7 @@ def _structured_event(rec, meta):
     return {'type': 'response_item', 'timestamp': rec.get('timestamp'), 'payload': payload}
 
 
-def _nested_trace(m, p, sid, sidechain, ts, seen_calls):
+def _nested_trace(m, p, sid, sidechain, seen_calls, cwd):
     """Read explicit nested trace arrays. JavaScript and free text remain opaque."""
     data = p.get('output') if isinstance(p.get('output'), dict) else p
     nested = data.get('nested_tool_calls')
@@ -970,7 +1006,7 @@ def _nested_trace(m, p, sid, sidechain, ts, seen_calls):
         if nested_ts is None:
             m.diagnostics['missing_or_invalid_timestamps'] += 1
         seen_calls.add(key)
-        _tool(m, item['name'], args, sid, sidechain, nested_ts, cid)
+        _tool(m, item['name'], args, sid, sidechain, nested_ts, cid, item.get('cwd', cwd))
         m.diagnostics['structured_nested_tool_calls'] += 1
         if 'output' in item:
             m.history.result(sid, cid, command_verdict(item['output']), exit_code(item['output']))
@@ -1001,6 +1037,7 @@ def scan_codex(codex_dir: Path, since=None, until=None, project_dir=None, progre
     m = Metrics('codex')
     m.project_filtered = project_dir is not None
     project_dir = Path(project_dir).expanduser().resolve() if project_dir is not None else None
+    m.project_dir = project_dir
     seen, seen_calls, seen_usage = set(), set(), set()
     for folder in ('sessions', 'archived_sessions'):
         for path in _paths(codex_dir / folder, '*.jsonl', m):
@@ -1080,7 +1117,7 @@ def scan_codex(codex_dir: Path, since=None, until=None, project_dir=None, progre
                 if kind == 'response_item' and ptype in ('function_call_output', 'custom_tool_call_output'):
                     m.history.result(sid, p.get('call_id'), command_verdict(p.get('output')),
                                      exit_code(p.get('output')))
-                    _nested_trace(m, p, sid, sidechain, ts, seen_calls)
+                    _nested_trace(m, p, sid, sidechain, seen_calls, current_cwd)
                 if kind == 'token_usage_record':
                     usage = _codex_usage(p.get('usage'), m)
                     response_id = p.get('response_id')
@@ -1141,14 +1178,14 @@ def scan_codex(codex_dir: Path, since=None, until=None, project_dir=None, progre
                         except ValueError:
                             m.diagnostics['invalid_tool_arguments'] += 1
                             args = {}
-                    _tool(m, name, args, sid, sidechain, ts, p.get('call_id', p.get('id')))
+                    _tool(m, name, args, sid, sidechain, ts, p.get('call_id', p.get('id')), current_cwd)
                     if p.get('_public'):
                         m.diagnostics['public_jsonl_tool_calls'] += 1
                     if p.get('_structured') and (p.get('_nested') or isinstance(p.get('parent_call_id'), str)):
                         m.diagnostics['structured_nested_tool_calls'] += 1
                     if '_result' in p:
                         m.history.result(sid, p.get('call_id'), p['_result'], p.get('_exit_code'))
-                    _nested_trace(m, p, sid, sidechain, ts, seen_calls)
+                        _nested_trace(m, p, sid, sidechain, seen_calls, current_cwd)
             m.files_with_data += int(has_data)
             m.subagent_files += int(has_data and sidechain)
     m.diagnostics['opaque_orchestrator_calls'] = len(m._orchestrators - m._expanded_orchestrators)
@@ -1164,6 +1201,7 @@ def merge_metrics(items):
             'assistant_sidechain', 'humanish_user', 'user_records', 'subagent_files',
             'tool_calls', 'tool_calls_sidechain', 'cache_read',
             'cache_creation', 'output_tokens', 'input_tokens', 'reasoning_output_tokens', 'parse_errors', 'edit_calls',
+            'bookkeeping_edit_calls',
             'stats_days', 'stats_messages', 'stats_sessions', 'stats_tool_calls')
     for m in items:
         merged.sources.update(m.sources)

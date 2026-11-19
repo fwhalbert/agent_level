@@ -53,6 +53,44 @@ class TestWorkflowReporting(TempCase):
             self.assertIn('Final edit verification coverage', output)
             self.assertIn('No verification after final edit: 1', output)
 
+    def test_known_bookkeeping_paths_do_not_advance_final_edit_for_either_provider(self):
+        code = '2026-09-10T10:00:00Z'
+        check = '2026-09-10T10:01:00Z'
+        book = '2026-09-10T10:02:00Z'
+        mixed = '2026-09-10T10:03:00Z'
+        book_patch = '*** Begin Patch\n*** Update File: COWORK.md\n@@\n+row\n*** End Patch'
+        mixed_patch = book_patch.replace('*** End Patch', '*** Add File: main.py\n+print(1)\n*** End Patch')
+        self.codex([
+            record('turn_context', {'cwd': str(self.root)}),
+            call('apply_patch', 'unknown file', 'edit', code, custom=True),
+            call('exec_command', {'cmd': 'pytest'}, 'check', check),
+            call('apply_patch', book_patch, 'book', book, custom=True),
+        ])
+        self.codex([record('turn_context', {'cwd': str(self.root)}),
+                    call('apply_patch', book_patch, custom=True)], name='ledger-only')
+        self.codex([record('turn_context', {'cwd': str(self.root)}),
+                    call('exec_command', {'cmd': 'pytest'}, 'run', check),
+                    call('apply_patch', mixed_patch, 'mixed', mixed, custom=True)], name='mixed')
+        self.write('projects/one/session.jsonl', [
+            dict(type='assistant', sessionId='claude-a', cwd=str(self.root), timestamp=ts,
+                 message={'content': [{'type': 'tool_use', 'id': ts, 'name': name, 'input': args}]})
+            for ts, name, args in ((code, 'Edit', {'file_path': 'main.py'}),
+                                   (check, 'Bash', {'command': 'pytest'}),
+                                   (book, 'Write', {'file_path': str(self.root / 'COWORK.md')}))])
+        codex, claude = (scan(self.root, project_dir=self.root) for scan in (L.scan_codex, L.scan))
+        self.assertEqual(codex.edit_calls, 4)
+        self.assertEqual(claude.edit_calls, 2)
+        coverage = L.verification_coverage(L.merge_metrics([codex, claude]))
+        self.assertEqual(coverage['edited_sessions'], 3)
+        self.assertEqual(coverage['bookkeeping_edit_calls_excluded'], 3)
+        self.assertEqual(coverage['final_edit_verified_sessions'], 2)
+        self.assertEqual(coverage['final_edit_without_verification_sessions'], 1)
+        report = A.build_report(codex, A.evaluate(codex), None, None)
+        for output in self.outputs(report)[1:]:
+            self.assertIn('Project COWORK.md-only edits excluded', output)
+        html = self.outputs(report)[3]
+        self.assertLess(html.index('Acceptance and evidence coverage'), html.index('ENGINEERING LEVELS / Codex'))
+
     def test_opaque_calls_are_partial_with_unknown_coverage_not_a_zero_claim(self):
         report = self.report([call('functions.exec', 'PRIVATE_CODE', custom=True)])
         self.assertIsNone(report['verification_coverage']['final_edit_verification_coverage'])
