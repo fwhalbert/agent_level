@@ -20,6 +20,7 @@
 - Isolate invalid automatic task records with explicit partial-data diagnostics.
 - Stream hash-only evidence and bound the shared content cache.
 - Store and discover daily records only under `agent_level/tasks/`.
+- Default records and reports to `.out/agent_level/`; records in the older `out/agent_level/tasks/` are still discovered.
 - Add final-edit verification coverage and structured/opaque tool visibility without changing level gates.
 - Freeze new acceptance plans, record standard provenance and append typed human review separately.
 - Add stable diagnostic references, normalized failure reasons and token breakdowns by recorded role.

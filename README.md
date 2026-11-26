@@ -47,7 +47,7 @@ python3 /absolute/path/to/agent_level/agent-level --project-dir "/absolute/path/
 ```
 
 Open the printed `file://` link; the default report is
-`out/agent_level/YYYY-MM-DD/agent-level.html` under the selected project.
+`.out/agent_level/YYYY-MM-DD/agent-level.html` under the selected project.
 Run the report again after tasks finish to update it.
 
 For access from another device on your intranet, add `--serve`:

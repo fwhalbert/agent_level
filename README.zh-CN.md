@@ -45,7 +45,7 @@ python3 /absolute/path/to/agent_level/agent-level --project-dir "/absolute/path/
 ```
 
 在浏览器打开输出的 `file://` 链接；报告默认保存在所选项目的
-`out/agent_level/YYYY-MM-DD/agent-level.html`。任务完成后重新运行命令更新报告。
+`.out/agent_level/YYYY-MM-DD/agent-level.html`。任务完成后重新运行命令更新报告。
 
 需要从内网其他设备访问时，加上 `--serve`：
 

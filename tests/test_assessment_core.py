@@ -665,7 +665,7 @@ class TestReports(TempCase):
                 with self.subTest(format=fmt):
                     rc, output, err = self.cli(args + ['--format', fmt], stdout=False)
                     self.assertEqual((rc, output), (0, ''))
-                    path = Path('out/agent_level/2026-09-21') / f'ai-engineering-assessment.{extension}'
+                    path = Path('.out/agent_level/2026-09-21') / f'ai-engineering-assessment.{extension}'
                     self.assertTrue(path.is_file())
                     self.assertIn(str(path), err)
                     report = path.read_text(encoding='utf-8')
@@ -687,7 +687,7 @@ class TestReports(TempCase):
         os.chdir(self.root)
         with patch.object(A, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 9, 21, 0, 30)
-            base = Path('out/agent_level/2026-09-21/ai-engineering-assessment')
+            base = Path('.out/agent_level/2026-09-21/ai-engineering-assessment')
             rc, output, err = self.cli(args, stdout=False)
             self.assertEqual((rc, output), (0, ''))
             html = base.with_suffix('.html')
@@ -740,7 +740,7 @@ class TestReports(TempCase):
             clock.now.return_value = datetime(2026, 9, 21, 0, 30)
             rc, output, _ = self.cli(args + ['--report-name', 'Team & Project Review'], stdout=False)
         self.assertEqual((rc, output), (0, ''))
-        base = Path('out/agent_level/2026-09-21/team-project-review')
+        base = Path('.out/agent_level/2026-09-21/team-project-review')
         self.assertFalse(base.with_suffix('.txt').exists())
         html = base.with_suffix('.html').read_text()
         self.assertRegex(html, r'<h1><span[^>]*>Team &amp; Project Review</span></h1>')

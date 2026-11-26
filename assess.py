@@ -439,13 +439,13 @@ def build_parser():
     p.add_argument("--no-auto-evals", action="store_true",
                    help="In project mode, analyze historical logs without reading task evaluation records")
     p.add_argument('--records-dir', type=Path,
-                   help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or out/agent_level/tasks)')
+                   help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or .out/agent_level/tasks)')
     p.add_argument("--format", choices=("txt+html", "txt", "text", "md", "json", "html"),
                    default="html", help="Default html (one file); txt+html writes both; text is an alias for txt")
     p.add_argument("--report-name", "--name", default=DEFAULT_REPORT_NAME,
                    help="Report title and, without -o, the output filename")
     p.add_argument("--output", "-o", type=Path,
-                   help="Output path; default out/agent_level/YYYY-MM-DD/<report-name>.<format> (local date); dual format replaces suffix; - writes one format to stdout")
+                   help="Output path; default .out/agent_level/YYYY-MM-DD/<report-name>.<format> (local date); dual format replaces suffix; - writes one format to stdout")
     p.add_argument("--serve", action="store_true",
                    help="Serve the HTML report over HTTP until Ctrl+C; prints an intranet browser URL")
     p.add_argument("--host", default="0.0.0.0",
@@ -579,7 +579,7 @@ def main(argv=None, *, default_method='levels') -> int:
               "references": REFERENCES, "method_note": METHOD_NOTE,
               "merge_note": "Counts are merged before ratios are recalculated, and active dates are unioned. Edit/verification chains are not joined across sources, and cross-source tasks are not deduplicated."}
     output_base = args.output or (
-        Path("out") / "agent_level" / datetime.now().strftime("%Y-%m-%d") / stem
+        Path(".out") / "agent_level" / datetime.now().strftime("%Y-%m-%d") / stem
     )
     html_path = None
     try:

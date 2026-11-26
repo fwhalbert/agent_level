@@ -11,7 +11,7 @@ Generate the report from the checkout:
 python3 examples/generate_report.py
 ```
 
-Open `out/agent_level/example/agent-level.html` in a browser. Markdown and JSON
+Open `.out/agent_level/example/agent-level.html` in a browser. Markdown and JSON
 are written alongside it; use `--output-dir` to choose another directory.
 Generated reports are ignored by Git.
 

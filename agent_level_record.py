@@ -444,7 +444,7 @@ def main(argv=None):
     health.add_argument('--source', choices=tuple(SESSION_ENV), default='codex')
     commands.add_parser('claude-session', help='export the Claude Code SessionStart session ID to its Bash environment')
     for command_parser in (begin, lookup, plan, health):
-        command_parser.add_argument('--records-dir', type=Path, help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or out/agent_level/tasks)')
+        command_parser.add_argument('--records-dir', type=Path, help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or .out/agent_level/tasks)')
     args = parser.parse_args(argv)
     try:
         return {'start': start, 'finish': finish, 'review': review, 'locate': locate,

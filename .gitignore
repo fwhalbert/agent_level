@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 /reports/
 /out/agent_level/
+/.out/agent_level/
 /.venv/
 *.egg-info/
 /build/

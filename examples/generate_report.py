@@ -31,7 +31,7 @@ def sample_bundle():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output-dir', type=Path, default=ROOT / 'out/agent_level/example')
+    parser.add_argument('--output-dir', type=Path, default=ROOT / '.out/agent_level/example')
     args = parser.parse_args(argv)
     bundle = sample_bundle()
     args.output_dir.mkdir(parents=True, exist_ok=True)

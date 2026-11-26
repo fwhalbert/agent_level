@@ -70,12 +70,12 @@ registering hooks or modifying instructions. With no `--project-dir`, the public
 CLI assesses the current directory. The recording commands are documented in
 [the task evidence workflow](../AGENTS.md).
 
-New records default to `<workspace>/out/agent_level/tasks/`. Use `--records-dir`
+New records default to `<workspace>/.out/agent_level/tasks/`. Use `--records-dir`
 on `record start`, `record locate`, `record review-plan`, `doctor`, and report
 commands to select a different workspace-relative directory. Set
 `AGENT_LEVEL_RECORDS_DIR` to share that setting across commands. Reports and
-lookup also discover the default store and old `.codex/agent_level/tasks/` and
-`.claude/agent_level/tasks/` directories. Keep the configured directory Git-ignored.
+lookup also discover the default store and old `out/agent_level/tasks/`,
+`.codex/agent_level/tasks/` and `.claude/agent_level/tasks/` directories. Keep the configured directory Git-ignored.
 Captured acceptance output may contain sensitive information.
 
 ```bash

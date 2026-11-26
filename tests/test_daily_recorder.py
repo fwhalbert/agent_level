@@ -54,7 +54,7 @@ class TestDailyRecorder(TempCase):
                 directory = self.start([sys.executable, '-c',
                                         'from pathlib import Path; import sys; '
                                         'print(Path.cwd()); sys.exit(sys.argv[1] == "7")', str(exit_code)], source)
-                self.assertEqual(directory.parent, self.workspace / 'out/agent_level/tasks')
+                self.assertEqual(directory.parent, self.workspace / '.out/agent_level/tasks')
                 code, _, error = self.finish(directory)
                 self.assertEqual(code, 0 if exit_code == 0 else 1, error)
                 report, _ = self.assessment(self.repo, source)
@@ -83,6 +83,14 @@ class TestDailyRecorder(TempCase):
         self.assertEqual(codex.parent, self.workspace / 'local/evidence')
         self.assertEqual(override.parent, self.workspace / 'out/agent_level/tasks')
         self.assertEqual(load_project_evals(self.repo, 'local/evidence')[2]['tasks'], 3)
+
+    def test_legacy_out_store_is_still_discovered(self):
+        legacy = self.start(extra=['--records-dir', 'out/agent_level/tasks'])
+        current = self.start()
+        self.assertEqual(legacy.parent, self.workspace / 'out/agent_level/tasks')
+        self.assertEqual(current.parent, self.workspace / '.out/agent_level/tasks')
+        _, counts = self.assessment()
+        self.assertEqual(counts['tasks'], 2)
 
     def test_template_is_frozen_and_issue_groups_separate_attempts(self):
         args = ['--template', 'script-test', '--issue', 'PRIVATE_ISSUE']
@@ -125,7 +133,7 @@ class TestDailyRecorder(TempCase):
     def test_doctor_probes_store_and_discovers_records(self):
         directory = self.start()
         subprocess.run(['git', 'init', '-q'], cwd=self.workspace, check=True)
-        (self.workspace / '.gitignore').write_text('/out/agent_level/\n')
+        (self.workspace / '.gitignore').write_text('/.out/agent_level/\n')
         (self.workspace / 'AGENTS.md').write_text('<!-- agent-level:task-evidence:start -->\n'
                                                 '<!-- agent-level:task-evidence:end -->\n')
         with patch.dict('os.environ', {'CODEX_HOME': str(self.root / 'unused'), 'CODEX_SESSION_ID': 'local-codex'}):
@@ -295,7 +303,7 @@ class TestDailyRecorder(TempCase):
         self.assertEqual(json.loads(result)['error'], 'acceptance timed out')
 
     def test_record_store_cannot_be_a_symlink(self):
-        (self.workspace / 'out').symlink_to(self.root, target_is_directory=True)
+        (self.workspace / '.out').symlink_to(self.root, target_is_directory=True)
         code, _, error = self.invoke(['start', '--repo', str(self.repo), '--workspace', str(self.workspace),
                                      '--source', 'codex', '--model', 'test', '--criteria', 'test'])
         self.assertEqual(code, 2)

@@ -76,7 +76,7 @@ class TestUnifiedCLI(unittest.TestCase):
     def test_default_generates_branded_html_without_logs(self):
         status, out, err = self.run_cli(*self.empty)
         self.assertEqual((status, out), (0, ''))
-        reports = list(self.root.glob('out/agent_level/*/agent-level.html'))
+        reports = list(self.root.glob('.out/agent_level/*/agent-level.html'))
         self.assertEqual(len(reports), 1)
         html = reports[0].read_text()
         self.assertIn('>Agent Level</span></h1>', html)

@@ -46,6 +46,7 @@ Selected session logs, project task records and explicitly imported task evidenc
 <claude-dir>/stats-cache.json
 <codex-dir>/sessions/**/*.jsonl
 <codex-dir>/archived_sessions/**/*.jsonl
+<project>/.out/agent_level/tasks/*/results.json
 <project>/out/agent_level/tasks/*/results.json
 <project>/.codex/agent_level/tasks/*/results.json
 <project>/.claude/agent_level/tasks/*/results.json

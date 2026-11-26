@@ -7,8 +7,8 @@ from pathlib import Path
 from .evidence import EvidenceCache, EvidenceReader, MAX_EVIDENCE_BYTES
 from .history import project_matches
 
-DEFAULT_RECORDS_DIR = Path('out/agent_level/tasks')
-LEGACY_RECORDS_DIRS = (Path('.codex/agent_level/tasks'), Path('.claude/agent_level/tasks'))
+DEFAULT_RECORDS_DIR = Path('.out/agent_level/tasks')
+LEGACY_RECORDS_DIRS = (Path('out/agent_level/tasks'), Path('.codex/agent_level/tasks'), Path('.claude/agent_level/tasks'))
 
 DISCOVERY_NOTE = ('Task record discovery is partial. Identifiable rejected tasks remain unknown; '
                   'unreadable or unassigned records cannot be included in task denominators.')
