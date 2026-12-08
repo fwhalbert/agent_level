@@ -6,6 +6,7 @@ import re
 
 from .references import REFERENCES, METHOD_NOTE
 from .anthropic import REASONS
+from .delivery import delivery_tables
 from .history import HISTORY_NOTE
 from .guidance import EXPERIMENT_NOTE, recommended_experiment
 from .collection import DISCOVERY_NOTE
@@ -188,7 +189,8 @@ def _panel(name, report):
              'Log behavior candidate · Not a capability certification')
     next_level = report['next_target']
     p = [f'<section role="tabpanel" id="panel-{e(name)}" aria-labelledby="tab-{e(name)}" tabindex="0">',
-         _period(report), _evidence_overview(report), '<div data-method-view="levels">',
+         _period(report), _evidence_overview(report), _delivery_panel(report['anthropic_evaluation']),
+         '<div data-method-view="levels">',
          '<div class="hero"><div><div class="eyebrow">' + t('ENGINEERING LEVELS / {source}', source=pair(LABELS[name])) + '</div>',
          f'<div class="level"><span class="level-code">L{level}</span><small>{t(title)}</small></div>',
          f'<span class="badge">{t(badge)}</span></div>',
@@ -261,6 +263,26 @@ def _evidence_overview(report):
                                          unparsed=visibility.get('unparsed_records', 0),
                                          undated=visibility.get('missing_timestamp_records', 0)) + '</p></section>')
     return ''.join(parts)
+
+
+def _delivery_panel(report):
+    summary = report.get('delivery_summary')
+    if not summary or not summary['attempts']:
+        return ''
+    parts = ['<section class="card"><h2>' + t('Delivery retrospective') + '</h2>',
+             '<p>' + t('First delivery recorded for {known}/{total} daily attempts.',
+                       known=summary['first_delivery_recorded'], total=summary['attempts']) + '</p>']
+    for title, headers, rows in delivery_tables(summary):
+        if not rows:
+            continue
+        parts.append('<details><summary>' + t(title) + '</summary><div class="table-scroll"><table><thead><tr>')
+        parts.extend('<th scope="col">' + t(label) + '</th>' for label in headers)
+        parts.append('</tr></thead><tbody>')
+        for row in rows:
+            cells = (t('Unknown' if value is None else str(value)) for value in row)
+            parts.append('<tr>' + ''.join('<td>' + cell + '</td>' for cell in cells) + '</tr>')
+        parts.append('</tbody></table></div></details>')
+    return ''.join(parts) + '</section>'
 
 
 def _verification_panel(report):
@@ -432,7 +454,7 @@ def _anthropic_panel(report):
 
 
 def _public_ref(value):
-    return value if isinstance(value, str) and re.fullmatch(r'(group|task|trial|issue)-[0-9a-f]{16}', value) else '—'
+    return value if isinstance(value, str) and re.fullmatch(r'(group|task|trial|issue|check)-[0-9a-f]{16}', value) else '—'
 
 
 def _review_panel(report):
@@ -497,6 +519,15 @@ def _review_panel(report):
                     review_text = t(REVIEW_LABELS.get(human.get('result'), 'Unknown')) + ' · ' + t(FAILURE_LABELS.get(human.get('failure_category'), 'Unknown'))
                 else:
                     review_text = t('Not recorded')
+                delivery = trial.get('delivery', {})
+                if delivery.get('first_delivery'):
+                    review_text += '<br>' + t('First delivery') + ' · ' + t(delivery['first_delivery'])
+                if delivery.get('check_ref'):
+                    review_text += '<br>' + t('Registered check') + ' · ' + e(_public_ref(delivery['check_ref']))
+                suggestions = sorted({item['suggested_check_ref'] for item in delivery.get('interventions', [])
+                                      if item['suggested_check_ref']})
+                if suggestions:
+                    review_text += '<br>' + t('Suggested checks') + ' · ' + ', '.join(e(_public_ref(ref)) for ref in suggestions)
                 interventions = trial.get('human_interventions', {})
                 intervention_text = e(interventions['total']) if interventions.get('recorded') else t('Not recorded')
                 types = interventions.get('types', {})

@@ -143,6 +143,14 @@ hashes do not prove that a person performed the review. Keep all reviews; the
 latest review describes the current retrospective assessment without replacing
 the registered acceptance outcome.
 
+Daily tasks may freeze `task_type` and a local `regression_check` name.
+A review can declare `first_delivery` (`usable` or `needs_rework`) for the
+reviewed first delivery. Optional intervention fields are `stage`
+(`specification`, `implementation`, `delivery`), a private `note` and a
+`suggested_check` name. Omit observations the reviewer did not supply.
+The [delivery retrospective](WORKFLOW_METRICS.md#delivery-retrospective)
+describes check reuse, time coverage and local lookup.
+
 See [workflow metrics and review](WORKFLOW_METRICS.md) for registration flags,
 visibility limits and explicit local task-reference lookup.
 

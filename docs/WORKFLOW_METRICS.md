@@ -132,6 +132,77 @@ The plan includes all failures and unknowns plus a random 20% of successes withi
 evaluation groups, rounded up. Record the selection method; generating the plan
 does not perform human review or claim that a fixed sample percentage proves quality.
 
+## Delivery retrospective
+
+```bash
+./agent-level retrospective --workspace . --source codex
+```
+
+This reads daily task records in the selected workspace. Use `--format json`
+for the data. The offline HTML report also shows delivery feedback above the
+level view. Text and Markdown reports include it with task outcomes.
+
+1. At registration, use `--task-type` for a comparable family of work. When
+   the whole acceptance command runs a reusable check, give it a stable local
+   name with `--regression-check`. For example, a setup change in this checkout
+   can register the existing idempotency test:
+
+   ```bash
+   ./agent-level record start --repo . --source codex --model unknown \
+     --task-type setup --regression-check setup-idempotency-v1 \
+     --criteria 'Applying setup twice preserves personal rules, permissions and generated content.' \
+     -- python3 -m unittest tests.test_bootstrap.TestBootstrap.test_global_setup_creates_only_one_reference_and_preserves_rules
+   ```
+
+   Use the actual model when known. Keep the same check name for the same
+   behavior and change it when the contract changes. The outcome covers the
+   entire registered command. Reuse `--issue` to link retries.
+2. Finish the registered command as usual. When a person reviews the first
+   delivered artifact, append their feedback to **that attempt** using
+   `record review`. `first_delivery` is `usable` or `needs_rework`. Omit it
+   for a later fix, an internal attempt, or an unknown decision. Each review
+   describes the observations for that attempt in full. The latest valid
+   review by timestamp supplies the current observations.
+3. For a real intervention, its `stage` can be `specification`,
+   `implementation` or `delivery`. A local `note` can say what the person
+   pointed out. `minutes` covers the whole entry's count. A `suggested_check`
+   names a check that could catch the issue next time. Use that same name on
+   the next relevant registration to connect the suggestion with actual runs.
+
+For example, these are **illustrative fields** in a human review. Supply the
+reviewer's actual observations and the required review metadata from the
+[review protocol](ANTHROPIC.md#frozen-standards-and-retrospective-human-review).
+
+```json
+{
+  "first_delivery": "needs_rework",
+  "human_interventions": 1,
+  "interventions": [{
+    "type": "correction", "stage": "delivery", "count": 1, "minutes": 3,
+    "note": "Applying setup twice added another copy of the instructions.",
+    "suggested_check": "setup-idempotency-v1"
+  }]
+}
+```
+
+First-delivery coverage uses observed daily attempts in scope. Multiple
+attempts on one issue count separately. Missing feedback stays unknown.
+The rework list identifies the attempts where acceptance passed and the
+person still requested changes. Timing totals cover entries with minutes;
+the timed count shows their coverage. Approvals and corrections have separate
+rows. Suggested counts count distinct attempts, even if several interventions
+named the same check. Later registrations count other tasks where the recorded
+start is strictly after a visible suggestion's review time. Pass, fail and
+unknown columns cover all registrations of that check in scope. The records
+track declared reuse. Measuring time saved requires a separate comparison.
+
+Reports display opaque check references. Resolve one locally to inspect the
+records containing the suggested check, its private note or its registered command:
+
+```bash
+./agent-level record locate --workspace . --check-ref check-0123456789abcdef
+```
+
 ## Diagnose a result
 
 Groups have stable opaque `group_id` values based on evaluation conditions.

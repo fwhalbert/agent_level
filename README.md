@@ -11,6 +11,7 @@ to show how engineering work is shared between humans and agents.
 
 - **Assess your workflow:** see an L0–L7 candidate level, supporting evidence, and gaps.
 - **Track task results:** summarize acceptance outcomes from registered checks.
+- **Review deliveries:** see which passing checks still led to rework, where people intervened, and which regression checks were reused. Run `./agent-level retrospective`.
 - **Compare improvements:** compare workflow changes on the same frozen tasks.
 - **Explore usage:** view daily tokens, model and role shares, and cache usage.
 - **Check verification coverage:** distinguish final-edit verification from older workflow signals and visible trace gaps.

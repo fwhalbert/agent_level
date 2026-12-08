@@ -22,12 +22,20 @@ FAILURE_CATEGORIES = ('requirements', 'implementation', 'environment', 'tests',
                       'grader', 'collection', 'unknown')
 INTERVENTION_TYPES = ('clarification', 'correction', 'environment', 'approval', 'other')
 REVIEW_SELECTIONS = ('all_failure', 'all_unknown', 'random_success', 'targeted')
+TASK_TYPES = ('cli', 'report', 'setup', 'build', 'device', 'library', 'docs', 'other')
+INTERVENTION_STAGES = ('specification', 'implementation', 'delivery')
+FIRST_DELIVERY_RESULTS = ('usable', 'needs_rework')
+
+
+def valid_label(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def registration_definition(task):
     definition = {field: task.get(field) for field in REGISTRATION_FIELDS}
-    if 'issue' in task:
-        definition['issue'] = task['issue']
+    for field in ('issue', 'task_type', 'regression_check'):
+        if field in task:
+            definition[field] = task[field]
     return definition
 
 
@@ -39,7 +47,8 @@ def valid_human_review(review):
     if (not isinstance(review.get('reviewer'), str) or not review['reviewer'].strip()
             or review.get('result') not in REVIEW_RESULTS
             or review.get('selection') not in REVIEW_SELECTIONS
-            or review.get('failure_category', 'unknown') not in FAILURE_CATEGORIES):
+            or review.get('failure_category', 'unknown') not in FAILURE_CATEGORIES
+            or ('first_delivery' in review and review['first_delivery'] not in FIRST_DELIVERY_RESULTS)):
         return False
     try:
         if datetime.fromisoformat(review['reviewed_at'].replace('Z', '+00:00')).tzinfo is None:
@@ -55,6 +64,10 @@ def valid_human_review(review):
     for item in interventions:
         if (not isinstance(item, dict) or item.get('type') not in INTERVENTION_TYPES
                 or type(item.get('count')) is not int or item['count'] < 0):
+            return False
+        if ('stage' in item and item['stage'] not in INTERVENTION_STAGES
+                or any(key in item and not valid_label(item[key]) for key in ('note', 'suggested_check'))
+                or ('suggested_check' in item and not item['count'])):
             return False
         minutes = item.get('minutes')
         if minutes is not None:

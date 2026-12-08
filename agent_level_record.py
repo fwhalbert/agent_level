@@ -16,8 +16,8 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from assessment.evidence import (MAX_EVIDENCE_BYTES, EvidenceReader, registration_definition,
-                                 valid_human_review)
+from assessment.evidence import (MAX_EVIDENCE_BYTES, TASK_TYPES, EvidenceReader,
+                                 registration_definition, valid_human_review, valid_label)
 from assessment.collection import load_project_evals, record_store, records_directory
 
 
@@ -79,6 +79,8 @@ def start(args):
         criteria = scope + '\n\n' + criteria
     if args.issue is not None and not args.issue.strip():
         raise ValueError('issue must not be empty')
+    if args.regression_check is not None and (not valid_label(args.regression_check) or not command):
+        raise ValueError('a regression check needs a nonempty name and an acceptance command')
     if any(not item.strip() for item in args.session_id):
         raise ValueError('session IDs must not be empty')
     session_id = os.environ.get(SESSION_ENV[args.source], '').strip()
@@ -99,6 +101,10 @@ def start(args):
                              session_ids=list(dict.fromkeys(session_ids)))])
     if args.issue is not None:
         task['issue'] = args.issue.strip()
+    if args.task_type:
+        task['task_type'] = args.task_type
+    if args.regression_check is not None:
+        task['regression_check'] = args.regression_check.strip()
     frozen = dict(kind='acceptance_registration', frozen_at=now(), definition=registration_definition(task))
     task['acceptance_registration'] = write_json(directory, 'registration.json', frozen)
     task['trials'][0]['acceptance_registration'] = dict(task['acceptance_registration'])
@@ -262,7 +268,7 @@ def review(args):
         raise ValueError('review exceeds evidence size limit')
     record = json.loads(raw)
     allowed = {'type', 'reviewer', 'reviewed_at', 'result', 'selection', 'failure_category',
-               'human_interventions', 'interventions'}
+               'human_interventions', 'interventions', 'first_delivery'}
     if not valid_human_review(record) or set(record) - allowed:
         raise ValueError('invalid typed human review; see the documented review JSON fields')
     with (directory / '.lock').open('a') as lock:
@@ -283,15 +289,48 @@ def review(args):
     return 0
 
 
+def assess_daily_records(data, reader, source='all'):
+    from assessment.anthropic import assess
+    from assessment.logs import Metrics, merge_metrics
+    metrics = merge_metrics([Metrics('codex'), Metrics('claude')]) if source == 'all' else Metrics(source)
+    return assess(metrics, data, evidence_reader=reader)
+
+
+def retrospective(args):
+    from assessment.collection import DISCOVERY_NOTE
+    from assessment.delivery import delivery_text
+    workspace = args.workspace.expanduser().resolve(strict=True)
+    if not workspace.is_dir():
+        raise ValueError('workspace must be a directory')
+    data, reader, discovery = load_project_evals(workspace, args.records_dir)
+    summary = assess_daily_records(data, reader, args.source)['delivery_summary']
+    if discovery.get('diagnostics'):
+        print(DISCOVERY_NOTE, file=sys.stderr)
+    if args.format == 'json':
+        print(json.dumps(dict(summary, discovery=discovery), indent=2))
+    else:
+        print(delivery_text(summary))
+    return 0
+
+
 def locate(args):
     """Resolve an explicit opaque report reference to a local record directory."""
     from assessment.anthropic import task_reference
     workspace = args.workspace.expanduser().resolve(strict=True)
     data, reader, _ = load_project_evals(workspace, args.records_dir)
     matches = []
+    references = {args.task_ref} if args.task_ref else set()
+    if args.check_ref:
+        report = assess_daily_records(data, reader)
+        for task in report['task_diagnostics']:
+            for trial in task['trials']:
+                delivery = trial.get('delivery', {})
+                if (args.check_ref == delivery.get('check_ref') or
+                        any(args.check_ref == item['suggested_check_ref'] for item in delivery.get('interventions', []))):
+                    references.add(task['task_ref'])
     for task in data['tasks'] if data else []:
-        matches_record = (task_reference(task) == args.task_ref if args.task_ref is not None
-                          else task.get('issue') == args.issue)
+        matches_record = (task.get('issue') == args.issue if args.issue is not None
+                          else task_reference(task) in references)
         if not matches_record:
             continue
         local = reader.task_readers.get(id(task))
@@ -300,18 +339,16 @@ def locate(args):
     for value in sorted(set(matches)):
         print(value)
     if not matches:
-        raise ValueError('no locally discoverable record matches that task reference or issue')
+        raise ValueError('no locally discoverable record matches the supplied reference or issue')
     return 0
 
 
 def review_plan(args):
     """Select all failed/unknown tasks and a reproducible 20% of successful tasks."""
     import random
-    from assessment.anthropic import assess
-    from assessment.logs import Metrics, merge_metrics
     workspace = args.workspace.expanduser().resolve(strict=True)
     data, reader, _ = load_project_evals(workspace, args.records_dir)
-    report = assess(merge_metrics([Metrics('codex'), Metrics('claude')]), data, evidence_reader=reader)
+    report = assess_daily_records(data, reader)
     mandatory, successful = [], []
     for task in report['task_diagnostics']:
         item = dict(task_ref=task['task_ref'], group_id=task['group_id'])
@@ -420,6 +457,8 @@ def main(argv=None):
     begin.add_argument('--session-id', action='append', default=[], help='override the session environment; repeat for multi-session work')
     begin.add_argument('--template', choices=tuple(TEMPLATES), help='freeze a versioned acceptance template alongside task criteria')
     begin.add_argument('--issue', help='shared issue identifier for separate attempts')
+    begin.add_argument('--task-type', choices=TASK_TYPES, help='group similar deliveries in retrospectives')
+    begin.add_argument('--regression-check', metavar='NAME', help='stable local name of the registered acceptance command')
     begin.add_argument('--timeout', type=float, default=300)
     begin.add_argument('check', nargs=argparse.REMAINDER, help='acceptance argv after --; no implicit shell')
     end = commands.add_parser('finish', help='execute the registered acceptance command and save evidence')
@@ -435,20 +474,26 @@ def main(argv=None):
     lookup.add_argument('--workspace', type=Path, required=True)
     selector = lookup.add_mutually_exclusive_group(required=True)
     selector.add_argument('--task-ref')
+    selector.add_argument('--check-ref', help='find attempts that registered or suggested this regression check')
     selector.add_argument('--issue')
     plan = commands.add_parser('review-plan', help='read-only seeded sample: all failed/unknown tasks plus 20% successful tasks')
     plan.add_argument('--workspace', type=Path, required=True)
     plan.add_argument('--seed', type=int, required=True, help='explicit reproducible sampling seed')
+    retro = commands.add_parser('retrospective', help='summarize deliveries, human input and regression checks')
+    retro.add_argument('--workspace', type=Path, default=Path.cwd())
+    retro.add_argument('--source', choices=('all', 'codex', 'claude'), default='all')
+    retro.add_argument('--format', choices=('txt', 'json'), default='txt')
     health = commands.add_parser('doctor', help='check recording permissions, instructions and local evidence discovery')
     health.add_argument('--workspace', type=Path, default=Path.cwd())
     health.add_argument('--source', choices=tuple(SESSION_ENV), default='codex')
     commands.add_parser('claude-session', help='export the Claude Code SessionStart session ID to its Bash environment')
-    for command_parser in (begin, lookup, plan, health):
+    for command_parser in (begin, lookup, plan, retro, health):
         command_parser.add_argument('--records-dir', type=Path, help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or .out/agent_level/tasks)')
     args = parser.parse_args(argv)
     try:
         return {'start': start, 'finish': finish, 'review': review, 'locate': locate,
-                'review-plan': review_plan, 'doctor': doctor, 'claude-session': claude_session}[args.action](args)
+                'review-plan': review_plan, 'retrospective': retrospective,
+                'doctor': doctor, 'claude-session': claude_session}[args.action](args)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         print(f'[error] {exc}', file=sys.stderr)
         return 2

@@ -45,6 +45,42 @@ class TestUnifiedCLI(unittest.TestCase):
         self.assertIn('--codex-home', self.run_cli('setup', '--help')[1])
         self.assertNotIn('bootstrap.py', self.run_cli('--help')[1])
 
+    def test_retrospective_and_report_formats_share_first_delivery_feedback(self):
+        start = ('record', 'start', '--repo', '.', '--source', 'codex', '--model', 'test',
+                 '--criteria', 'PRIVATE_criteria', '--task-type', 'cli', '--regression-check', 'PRIVATE_check')
+        self.assertEqual(self.run_cli(*start)[0], 2)
+        code, output, error = self.run_cli(*start, '--', sys.executable, '-V')
+        self.assertEqual(code, 0, error)
+        directory = output.strip()
+        self.assertEqual(self.run_cli('record', 'finish', '--task-dir', directory)[0], 0)
+        review = self.root / 'review.json'
+        review.write_text(json.dumps(dict(type='human', reviewer='PRIVATE_reviewer', reviewed_at='2026-12-08T00:00:00Z',
+                                          result='confirmed', selection='targeted', first_delivery='needs_rework',
+                                          human_interventions=1, interventions=[dict(type='clarification', count=1)])))
+        self.assertEqual(self.run_cli('record', 'review', '--task-dir', directory, '--review-file', str(review))[0], 0)
+        code, output, error = self.run_cli('retrospective', '--format', 'json')
+        self.assertEqual(code, 0, error)
+        summary = json.loads(output)
+        self.assertNotIn('PRIVATE_', output)
+        self.assertEqual(summary['groups'][0]['passed_needs_rework'], 1)
+        self.assertIsNone(summary['interventions'][0]['recorded_minutes'])
+        empty = self.run_cli('retrospective', '--source', 'claude', '--format', 'json')
+        self.assertEqual(json.loads(empty[1])['attempts'], 0)
+        for fmt in ('json', 'txt', 'md', 'html'):
+            with self.subTest(fmt=fmt):
+                code, output, error = self.run_cli('assess', '--source', 'codex', '--codex-dir', str(self.root / 'empty'),
+                                                   '--format', fmt, '-o', '-')
+                self.assertEqual(code, 0, error)
+                self.assertNotIn('PRIVATE_', output)
+                self.assertIn(summary['checks'][0]['check_ref'], output)
+                if fmt == 'json':
+                    full = json.loads(output)['reports']['codex']['anthropic_evaluation']['delivery_summary']
+                    self.assertEqual(full['groups'], summary['groups'])
+                else:
+                    self.assertIn('First delivery recorded for 1/1 daily attempts.', output)
+                    if fmt == 'html':
+                        self.assertIn('验收通过但仍需返工', output)
+
     def test_setup_writes_global_reference_and_prints_source_command(self):
         codex_home = self.root / 'codex home'
         status, out, err = self.run_cli('setup', '--codex-home', str(codex_home))

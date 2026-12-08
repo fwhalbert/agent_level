@@ -443,6 +443,8 @@ class TestDailyRecorder(TempCase):
                        {'reviewed_at': '2026-09-30T10:00:00'},
                        {'interventions': [dict(type='correction', count=99)]},
                        {'interventions': [dict(type='correction', count=2, minutes=float('nan'))]},
+                       {'first_delivery': True}, {'interventions': [dict(type='correction', count=2, stage='later')]},
+                       {'interventions': [dict(type='correction', count=2, suggested_check=' ')]},
                        {'evidence_ref': '../outside'}):
             with self.subTest(change=change):
                 self.assertEqual(self.human_review(directory, **change)[0], 2)
@@ -455,6 +457,62 @@ class TestDailyRecorder(TempCase):
         self.assertEqual(report['review_summary']['reviewed_success_trials'], 0)
         self.assertEqual(report['diagnostics']['invalid_human_reviews'], 1)
         self.assertEqual(report['counts']['successful_trials'], 1)
+
+    def test_delivery_feedback_links_a_suggestion_to_later_check_attempts(self):
+        options = ['--task-type', 'report', '--issue', 'PRIVATE_ISSUE']
+        first = self.start([sys.executable, '-V'], extra=options)
+        self.assertEqual(self.finish(first)[0], 0)
+        name = 'PRIVATE_visible_text'
+        check_options = options + ['--regression-check', name]
+        earlier = self.start([sys.executable, '-V'], extra=check_options)
+        self.assertEqual(self.finish(earlier)[0], 0)
+        reviewed_at = recorder.now()
+        items = [dict(type='correction', stage='delivery', count=1, minutes=4,
+                      suggested_check=name, note='PRIVATE_feedback'),
+                 dict(type='correction', stage='delivery', count=2, suggested_check=name)]
+        self.assertEqual(self.human_review(first, first_delivery='needs_rework', reviewed_at=reviewed_at, selection='targeted',
+                                           human_interventions=3, interventions=items)[0], 0)
+        failed = self.start([sys.executable, '-c', 'raise SystemExit(1)'], extra=check_options)
+        passed = self.start([sys.executable, '-V'], extra=check_options)
+        self.assertEqual(self.finish(failed)[0], 1)
+        self.assertEqual(self.finish(passed)[0], 0)
+        report, _ = self.assessment()
+        summary = report['delivery_summary']
+        self.assertEqual((summary['attempts'], summary['first_delivery_recorded']), (4, 1))
+        group, = summary['groups']
+        self.assertEqual((group['unknown'], group['passed_needs_rework'], group['counts_recorded'],
+                          group['intervention_count']), (3, 1, 1, 3))
+        entry, = summary['interventions']
+        self.assertEqual((entry['stage'], entry['count'], entry['timed_count'], entry['recorded_minutes']),
+                         ('delivery', 3, 1, 4))
+        check, = summary['checks']
+        self.assertEqual((check['suggested_attempts'], check['later_registrations'], check['failed'], check['passed']),
+                         (1, 2, 1, 2))
+        case, = summary['rework_after_pass']
+        self.assertEqual(Path(self.invoke(['locate', '--workspace', str(self.workspace), '--task-ref',
+                                           case['task_ref']])[1]), first)
+        code, paths, _ = self.invoke(['locate', '--workspace', str(self.repo), '--check-ref', check['check_ref']])
+        self.assertEqual(code, 0)
+        self.assertEqual(set(map(Path, paths.splitlines())), {first, earlier, failed, passed})
+        self.assertNotIn('PRIVATE_', json.dumps(report))
+        self.assertEqual(self.human_review(first, first_delivery='usable', reviewed_at=reviewed_at, human_interventions=0,
+                                           interventions=[])[0], 0)
+        updated = self.assessment()[0]['delivery_summary']
+        self.assertEqual(updated['groups'][0]['intervention_count'], 0)
+        self.assertEqual(updated['checks'][0]['suggested_attempts'], 0)
+        self.assertFalse(updated['rework_after_pass'])
+
+    def test_delivery_plan_tampering_and_missing_review_stay_unknown(self):
+        directory = self.start([sys.executable, '-V'], extra=['--regression-check', 'original', '--task-type', 'cli'])
+        path = directory / 'results.json'
+        ledger = json.loads(path.read_text())
+        ledger['tasks'][0]['regression_check'] = 'replacement'
+        path.write_text(json.dumps(ledger))
+        self.assertEqual(self.finish(directory)[0], 2)
+        summary = self.assessment()[0]['delivery_summary']
+        self.assertEqual(summary['groups'][0]['task_type'], 'unknown')
+        self.assertIsNone(summary['groups'][0]['intervention_count'])
+        self.assertEqual(summary['checks'], [])
 
     def test_unknown_reason_taxonomy_and_legacy_journal_diagnosis(self):
         cases = (([sys.executable, '-c', 'import time; time.sleep(30)'], .03, 'timeout'),

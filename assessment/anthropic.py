@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .history import render_history
+from .delivery import delivery_text, summarize_deliveries
 from .references import ANTHROPIC_URL, METHOD_NOTE
-from .evidence import valid_human_review
+from .evidence import TASK_TYPES, valid_human_review
 
 IDENTITY = ('source', 'suite_id', 'suite_version', 'model', 'harness_version', 'task_id')
 # Defaults for legacy records that omitted effort. Keep this list narrow: unknown
@@ -83,6 +84,19 @@ def task_reference(task):
     return _opaque('task', _identity(task))
 
 
+def _delivery_detail(task, review, intervention_count, use_plan):
+    def check_ref(name):
+        return _opaque('check', (task.get('repo'), name.strip())) if _text(name) else None
+
+    return dict(task_type=task.get('task_type') if use_plan and task.get('task_type') in TASK_TYPES else 'unknown',
+                check_ref=check_ref(task.get('regression_check')) if use_plan else None,
+                first_delivery=review.get('first_delivery'), intervention_count=intervention_count,
+                interventions=[dict(type=item['type'], stage=item.get('stage', 'unknown'),
+                                    count=item['count'], minutes=item.get('minutes'),
+                                    suggested_check_ref=check_ref(item.get('suggested_check')))
+                               for item in review.get('interventions', []) if item['count']])
+
+
 def _standard_summary(task, frozen):
     standard = task.get('acceptance_standard')
     standard = standard if isinstance(standard, dict) else {}
@@ -110,7 +124,7 @@ def _review_summary(trial, evidence_reader, diagnostics):
             valid.append(review)
         else:
             diagnostics['invalid_human_reviews'] += 1
-    return max(valid, key=lambda item: _timestamp(item['reviewed_at'])) if valid else None
+    return max(reversed(valid), key=lambda item: _timestamp(item['reviewed_at'])) if valid else None
 
 
 def filter_evals(data, model=None, effort=None):
@@ -220,6 +234,7 @@ def assess(metrics, data=None, since=None, until=None, k=3, evidence_reader=None
     counts, diagnostics, checks, reasons = Counter(), Counter(), Counter(), Counter()
     review_counts, standard_counts = Counter(), Counter()
     task_diagnostics = []
+    delivery_dates = {}
     groups = defaultdict(list)
     records, conflicting = {}, set()
     for task in data['tasks'] if data else []:
@@ -373,6 +388,13 @@ def assess(metrics, data=None, since=None, until=None, k=3, evidence_reader=None
                                                        types={kind: sum(item['count'] for item in human_review.get('interventions', []) if item['type'] == kind)
                                                               for kind in {item['type'] for item in human_review.get('interventions', [])}}
                                                        if human_review else {}))
+            if mode == 'daily':
+                reliable_identity = registration_ok and key not in conflicting and tid not in conflict_ids
+                trial_diag['delivery'] = _delivery_detail(
+                    task, (human_review or {}) if reliable_identity else {},
+                    intervention_count if reliable_identity and intervention_recorded else None,
+                    reliable_identity and (standard['frozen'] or evidence_reader is None))
+                delivery_dates[trial_diag['trial_ref']] = (ts, _timestamp(human_review['reviewed_at']) if human_review else None)
             task_diag['trials'].append(trial_diag)
             for field, dest in (('duration_seconds', durations), ('human_interventions', interventions)):
                 value = intervention_count if field == 'human_interventions' else trial.get(field)
@@ -460,6 +482,7 @@ def assess(metrics, data=None, since=None, until=None, k=3, evidence_reader=None
         'k': k, 'counts': {name: counts[name] for name in count_keys},
         'groups': group_reports, 'readiness': readiness,
         'task_diagnostics': task_diagnostics,
+        'delivery_summary': summarize_deliveries(task_diagnostics, delivery_dates),
         'acceptance_standard_coverage': dict(standard_counts, tasks=counts['tasks']),
         'review_summary': dict({name: review_counts[name] for name in
                                ('reviewed_success_trials', 'reviewed_failure_trials', 'reviewed_unknown_trials')},
@@ -509,6 +532,9 @@ def render_summary(report, markdown=False):
     lines.append(f"Acceptance standards: frozen {standards.get('frozen', 0)}/{c['tasks']}; version recorded {standards.get('version_recorded', 0)}; author recorded {standards.get('author_recorded', 0)}; declared human/independent model review {standards.get('reviewed', 0)}.")
     lines.append(f"Trial/session links: recorded {c.get('session_linked_trials', 0)}; missing {c.get('session_unlinked_trials', 0)}. Links are provenance, not full-session trace coverage.")
     reviews = report.get('review_summary', {})
+    delivery = report.get('delivery_summary', {})
+    if delivery.get('attempts'):
+        lines.extend([delivery_text(delivery, markdown), ''])
     lines.append('Declared human review: ' + '; '.join(
         f"{status} {reviews.get('reviewed_' + status + '_trials', 0)}/{reviews.get(status + '_trials', 0)}"
         for status in ('success', 'failure', 'unknown')))
@@ -545,6 +571,15 @@ def render_summary(report, markdown=False):
             review = trial.get('human_review', {})
             if review.get('recorded'):
                 entry += ' / human review ' + review['result'] + ' / ' + review['failure_category']
+            delivery = trial.get('delivery', {})
+            if delivery.get('first_delivery'):
+                entry += ' / first delivery ' + delivery['first_delivery']
+            if delivery.get('check_ref'):
+                entry += ' / ' + delivery['check_ref']
+            suggestions = sorted({item['suggested_check_ref'] for item in delivery.get('interventions', [])
+                                  if item['suggested_check_ref']})
+            if suggestions:
+                entry += ' / suggested ' + ', '.join(suggestions)
             interventions = trial.get('human_interventions', {})
             if interventions.get('recorded'):
                 entry += ' / interventions ' + str(interventions['total'])
