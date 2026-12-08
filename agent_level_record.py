@@ -1,5 +1,6 @@
 """Record daily task acceptance evidence separately from the read-only evaluator."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -13,11 +14,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 from assessment.evidence import (MAX_EVIDENCE_BYTES, TASK_TYPES, EvidenceReader,
-                                 registration_definition, valid_human_review, valid_label)
+                                 FIRST_DELIVERY_RESULTS, INTERVENTION_STAGES, INTERVENTION_TYPES,
+                                 registration_definition, valid_feedback, valid_human_review, valid_label)
 from assessment.collection import load_project_evals, record_store, records_directory
 
 
@@ -256,11 +258,55 @@ def finish(args):
         return 2 if error else (0 if passed else 1)
 
 
+@contextmanager
+def locked_trial(directory):
+    if any(p.is_symlink() for p in (directory, *directory.parents)):
+        raise ValueError('record directories must not be symlinks')
+    with (directory / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = directory / 'results.json'
+        if path.is_symlink() or path.stat().st_size > MAX_EVIDENCE_BYTES:
+            raise ValueError('invalid task record')
+        ledger = json.loads(path.read_text())
+        if ledger.get('collector') != 'daily-v1' or len(ledger.get('tasks', [])) != 1:
+            raise ValueError('expected a daily-v1 single-task record')
+        trial = ledger['tasks'][0]['trials'][0]
+        yield path, ledger, trial
+
+
+def feedback(args):
+    directory = args.task_dir.expanduser().absolute()
+    with locked_trial(directory) as (path, ledger, trial):
+        event = dict(trial_id=trial['trial_id'], event_id=args.event_id)
+        for key in ('first_delivery', 'stage', 'type', 'minutes'):
+            value = getattr(args, key)
+            if value is not None:
+                event[key] = value
+        if not valid_feedback(event, trial['trial_id']):
+            raise ValueError('supply first delivery or an intervention with stage and type; minutes must be finite and nonnegative')
+        if args.first_delivery and trial['status'] in ('running', 'grading'):
+            raise ValueError('record first delivery on the finished attempt shown to the user')
+        events = trial.setdefault('feedback_events', [])
+        reader = EvidenceReader(directory)
+        for prior in events:
+            if not reader.verify_feedback(trial, prior):
+                raise ValueError('existing feedback evidence is invalid')
+            if prior['event_id'] == args.event_id:
+                if all(prior.get(k) == event.get(k) for k in ('first_delivery', 'type', 'stage', 'minutes')):
+                    return 0
+                raise ValueError('event ID already used for different feedback')
+            if args.first_delivery and prior.get('first_delivery'):
+                raise ValueError('first delivery feedback already recorded on this attempt')
+        event['recorded_at'] = now()
+        reference = write_json(directory, 'feedback-' + uuid4().hex + '.json', event)
+        events.append(dict(event, **reference))
+        write_json(directory, path.name, ledger)
+    return 0
+
+
 def review(args):
     """Append declared human review without altering acceptance artifacts or verdicts."""
     directory = args.task_dir.expanduser().absolute()
-    if any(p.is_symlink() for p in (directory, *directory.parents)):
-        raise ValueError('record directories must not be symlinks')
     review_path = args.review_file.expanduser()
     with review_path.open('rb') as stream:
         raw = stream.read(MAX_EVIDENCE_BYTES + 1)
@@ -271,15 +317,7 @@ def review(args):
                'human_interventions', 'interventions', 'first_delivery'}
     if not valid_human_review(record) or set(record) - allowed:
         raise ValueError('invalid typed human review; see the documented review JSON fields')
-    with (directory / '.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        path = directory / 'results.json'
-        if path.is_symlink() or path.stat().st_size > MAX_EVIDENCE_BYTES:
-            raise ValueError('invalid task record')
-        ledger = json.loads(path.read_text())
-        if ledger.get('collector') != 'daily-v1' or len(ledger.get('tasks', [])) != 1:
-            raise ValueError('expected a daily-v1 single-task record')
-        trial = ledger['tasks'][0]['trials'][0]
+    with locked_trial(directory) as (path, ledger, trial):
         if trial.get('status') in ('running', 'grading'):
             raise ValueError('finish the acceptance attempt before recording retrospective review')
         reference = write_json(directory, 'review-' + uuid4().hex + '.json', record)
@@ -289,11 +327,11 @@ def review(args):
     return 0
 
 
-def assess_daily_records(data, reader, source='all'):
+def assess_daily_records(data, reader, source='all', since=None, until=None):
     from assessment.anthropic import assess
     from assessment.logs import Metrics, merge_metrics
     metrics = merge_metrics([Metrics('codex'), Metrics('claude')]) if source == 'all' else Metrics(source)
-    return assess(metrics, data, evidence_reader=reader)
+    return assess(metrics, data, since=since, until=until, evidence_reader=reader)
 
 
 def retrospective(args):
@@ -303,7 +341,12 @@ def retrospective(args):
     if not workspace.is_dir():
         raise ValueError('workspace must be a directory')
     data, reader, discovery = load_project_evals(workspace, args.records_dir)
-    summary = assess_daily_records(data, reader, args.source)['delivery_summary']
+    since = until = None
+    if args.day:
+        day = date.today() if args.day == 'today' else date.fromisoformat(args.day)
+        midnight = datetime.combine(day, datetime.min.time())
+        since, until = midnight.astimezone(), (midnight + timedelta(days=1)).astimezone()
+    summary = assess_daily_records(data, reader, args.source, since, until)['delivery_summary']
     if discovery.get('diagnostics'):
         print(DISCOVERY_NOTE, file=sys.stderr)
     if args.format == 'json':
@@ -314,8 +357,8 @@ def retrospective(args):
 
 
 def locate(args):
-    """Resolve an explicit opaque report reference to a local record directory."""
-    from assessment.anthropic import task_reference
+    """Resolve an explicit opaque report reference to local evidence."""
+    from assessment.anthropic import script_references, task_reference
     workspace = args.workspace.expanduser().resolve(strict=True)
     data, reader, _ = load_project_evals(workspace, args.records_dir)
     matches = []
@@ -329,6 +372,12 @@ def locate(args):
                         any(args.check_ref == item['suggested_check_ref'] for item in delivery.get('interventions', []))):
                     references.add(task['task_ref'])
     for task in data['tasks'] if data else []:
+        if args.script_ref:
+            if reader.verify_registration(task)[0] and task.get('acceptance_registration'):
+                path = script_references(task).get(args.script_ref)
+                if path:
+                    matches.append(str(Path(task['repo']) / path))
+            continue
         matches_record = (task.get('issue') == args.issue if args.issue is not None
                           else task_reference(task) in references)
         if not matches_record:
@@ -470,17 +519,26 @@ def main(argv=None):
     audit = commands.add_parser('review', help='append a declared human review without changing the acceptance verdict')
     audit.add_argument('--task-dir', type=Path, required=True)
     audit.add_argument('--review-file', type=Path, required=True)
+    event = commands.add_parser('feedback', help='attach an observed user response to the attempt')
+    event.add_argument('--task-dir', type=Path, required=True)
+    event.add_argument('--event-id', required=True, help='stable within this attempt; reuse for retries')
+    event.add_argument('--first-delivery', choices=FIRST_DELIVERY_RESULTS)
+    event.add_argument('--stage', choices=INTERVENTION_STAGES)
+    event.add_argument('--type', choices=INTERVENTION_TYPES)
+    event.add_argument('--minutes', type=float)
     lookup = commands.add_parser('locate', help='read-only lookup of an opaque task reference in local records')
     lookup.add_argument('--workspace', type=Path, required=True)
     selector = lookup.add_mutually_exclusive_group(required=True)
     selector.add_argument('--task-ref')
     selector.add_argument('--check-ref', help='find attempts that registered or suggested this regression check')
+    selector.add_argument('--script-ref', help='resolve a repeated script reference to its local path')
     selector.add_argument('--issue')
     plan = commands.add_parser('review-plan', help='read-only seeded sample: all failed/unknown tasks plus 20% successful tasks')
     plan.add_argument('--workspace', type=Path, required=True)
     plan.add_argument('--seed', type=int, required=True, help='explicit reproducible sampling seed')
     retro = commands.add_parser('retrospective', help='summarize deliveries, human input and regression checks')
     retro.add_argument('--workspace', type=Path, default=Path.cwd())
+    retro.add_argument('--day', help='local registration day, YYYY-MM-DD or today')
     retro.add_argument('--source', choices=('all', 'codex', 'claude'), default='all')
     retro.add_argument('--format', choices=('txt', 'json'), default='txt')
     health = commands.add_parser('doctor', help='check recording permissions, instructions and local evidence discovery')
@@ -491,7 +549,7 @@ def main(argv=None):
         command_parser.add_argument('--records-dir', type=Path, help='workspace-relative evidence directory (default: AGENT_LEVEL_RECORDS_DIR or .out/agent_level/tasks)')
     args = parser.parse_args(argv)
     try:
-        return {'start': start, 'finish': finish, 'review': review, 'locate': locate,
+        return {'start': start, 'finish': finish, 'review': review, 'feedback': feedback, 'locate': locate,
                 'review-plan': review_plan, 'retrospective': retrospective,
                 'doctor': doctor, 'claude-session': claude_session}[args.action](args)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:

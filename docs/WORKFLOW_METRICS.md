@@ -185,6 +185,18 @@ reviewer's actual observations and the required review metadata from the
 }
 ```
 
+For a decision or correction during normal work, append a feedback event directly to the attempt. The same event ID and fields can be submitted again safely. For example:
+
+```bash
+./agent-level record feedback --task-dir "$task_dir" --event-id window-choice --stage specification --type clarification
+./agent-level record feedback --task-dir "$task_dir" --event-id first-correction --first-delivery needs_rework --stage delivery --type correction
+./agent-level retrospective --workspace . --day today
+```
+
+An event records one observed intervention. Its minutes can be unknown. An event alone makes no claim about the total number of interventions or a human audit of the grader. A full review with an explicit intervention count takes precedence over event details for that attempt. Its explicit first-delivery verdict also takes precedence. Attach later feedback to the first delivered attempt. The local day filter selects attempts by registration time, including feedback received later about those attempts.
+
+The repeated scripts table counts distinct attempts whose frozen acceptance commands directly name the same repository script, including common shell command chains. It counts registrations, even when a shell skips a branch. It does not inspect wrapper contents or assign the command's verdict to an individual script. Use `record locate --workspace PATH --script-ref REF` to resolve a script locally.
+
 First-delivery coverage uses observed daily attempts in scope. Multiple
 attempts on one issue count separately. Missing feedback stays unknown.
 The rework list identifies the attempts where acceptance passed and the

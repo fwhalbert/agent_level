@@ -6,7 +6,7 @@ import re
 
 from .references import REFERENCES, METHOD_NOTE
 from .anthropic import REASONS
-from .delivery import delivery_tables
+from .delivery import INTERVENTION_COVERAGE, delivery_tables, intervention_coverage
 from .history import HISTORY_NOTE
 from .guidance import EXPERIMENT_NOTE, recommended_experiment
 from .collection import DISCOVERY_NOTE
@@ -271,7 +271,8 @@ def _delivery_panel(report):
         return ''
     parts = ['<section class="card"><h2>' + t('Delivery retrospective') + '</h2>',
              '<p>' + t('First delivery recorded for {known}/{total} daily attempts.',
-                       known=summary['first_delivery_recorded'], total=summary['attempts']) + '</p>']
+                       known=summary['first_delivery_recorded'], total=summary['attempts']) + '</p>',
+             '<p>' + t(INTERVENTION_COVERAGE, **intervention_coverage(summary)) + '</p>']
     for title, headers, rows in delivery_tables(summary):
         if not rows:
             continue

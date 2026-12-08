@@ -6,6 +6,9 @@ from .references import METHOD_NOTE
 
 
 ZH = {
+    'Repeated scripts in registered commands': '多次出现在登记验收命令中的脚本', 'Script reference': '脚本引用',
+    'Intervention stage recorded for {staged}/{total} attempts. Interventions with recorded minutes: {timed}.':
+        '{staged}/{total} 次验收记录了人工介入阶段，{timed} 次介入记录了耗时。',
     'Delivery retrospective': '交付复盘',
     'First delivery recorded for {known}/{total} daily attempts.': '所选日常验收尝试中，{known}/{total} 次有首次交付反馈。',
     'First delivery by task type': '按任务类型查看首次交付',

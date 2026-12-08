@@ -2,6 +2,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import time
 from pathlib import Path
 import subprocess
 import sys
@@ -501,6 +503,66 @@ class TestDailyRecorder(TempCase):
         self.assertEqual(updated['groups'][0]['intervention_count'], 0)
         self.assertEqual(updated['checks'][0]['suggested_attempts'], 0)
         self.assertFalse(updated['rework_after_pass'])
+
+    def test_live_feedback_survives_finish_and_retries_without_an_audit(self):
+        directory = self.start([sys.executable, '-V'])
+        cmd = ['feedback', '--task-dir', str(directory), '--event-id']
+        decision = ['decision', '--stage', 'specification', '--type', 'clarification']
+        correction = ['correction', '--first-delivery', 'needs_rework', '--stage', 'delivery',
+                      '--type', 'correction', '--minutes', '2']
+        self.assertEqual(self.invoke(cmd + correction)[0], 2)
+        self.assertEqual(self.invoke(cmd + decision)[0], 0)
+        self.assertEqual(self.finish(directory)[0], 0)
+        self.assertEqual(self.invoke(cmd + correction)[0], 0)
+        self.assertEqual(self.invoke(cmd + correction)[0], 0)
+        self.assertEqual(self.invoke(cmd + correction[:-1] + ['4'])[0], 2)
+        self.assertEqual(self.invoke(cmd + decision + ['--minutes', '-1'])[0], 2)
+        report, _ = self.assessment()
+        summary = report['delivery_summary']
+        self.assertEqual(len(summary['rework_after_pass']), 1)
+        self.assertEqual(report['review_summary']['reviewed_success_trials'], 0)
+        self.assertIsNone(summary['groups'][0]['intervention_count'])
+        self.assertEqual([(r['stage'], r['count'], r['recorded_minutes']) for r in summary['interventions']],
+                         [('delivery', 1, 2), ('specification', 1, None)])
+        self.assertEqual((summary['staged_attempts'], summary['timed_interventions']), (1, 1))
+        event = next(f for f in directory.glob('feedback-*.json') if 'needs_rework' in f.read_text())
+        event.write_text('{}')
+        report, _ = self.assessment()
+        self.assertEqual(report['diagnostics']['invalid_feedback_events'], 1)
+        self.assertEqual(report['delivery_summary']['first_delivery_recorded'], 0)
+        self.assertEqual(report['counts']['successful_trials'], 1)
+
+    def test_daily_retrospective_finds_repeated_scripts_in_frozen_plans(self):
+        script = self.repo / 'PRIVATE_check.py'
+        script.write_text('pass')
+        for command in ([sys.executable, str(script)], ['sh', '-c', 'python3 PRIVATE_check.py && python3 PRIVATE_check.py'],
+                        ['sh', '-c', "echo 'python3 not_a_check.py'"]):
+            directory = self.start(command)
+            self.assertEqual(self.finish(directory)[0], 0)
+        cmd = ['retrospective', '--workspace', str(self.workspace), '--format', 'json', '--day']
+        summary = json.loads(self.invoke(cmd + ['today'])[1])
+        self.assertEqual(summary['attempts'], 3)
+        entry, = summary['repeated_scripts']
+        self.assertEqual(entry['attempts'], 2)
+        self.assertNotIn('PRIVATE_', str(summary))
+        result = self.invoke(['locate', '--workspace', str(self.workspace), '--script-ref', entry['script_ref']])
+        self.assertEqual((result[0], result[1]), (0, str(script)))
+        earlier = json.loads(self.invoke(cmd + ['2000-01-01'])[1])
+        self.assertEqual((earlier['attempts'], earlier['repeated_scripts']), (0, []))
+
+    def test_retrospective_day_uses_local_registration_midnight(self):
+        for timestamp in ('2026-12-08T15:59:59Z', '2026-12-08T16:00:00Z', '2026-12-09T16:00:00Z'):
+            with patch.object(recorder, 'now', return_value=timestamp):
+                self.start([sys.executable, '-V'])
+        try:
+            with patch.dict(os.environ, TZ='CST-8'):
+                time.tzset()
+                code, output, error = self.invoke(['retrospective', '--workspace', str(self.workspace),
+                                                   '--format', 'json', '--day', '2026-12-09'])
+        finally:
+            time.tzset()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['attempts'], 1)
 
     def test_delivery_plan_tampering_and_missing_review_stay_unknown(self):
         directory = self.start([sys.executable, '-V'], extra=['--regression-check', 'original', '--task-type', 'cli'])

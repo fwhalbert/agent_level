@@ -36,6 +36,10 @@ class ProjectEvidenceReader:
         reader = self.readers.get(id(trial))
         return reader.verify_human_review(review) if reader is not None else False
 
+    def verify_feedback(self, trial, event):
+        reader = self.readers.get(id(trial))
+        return reader is not None and reader.verify_feedback(trial, event)
+
     def diagnose_incomplete(self, trial):
         reader = self.readers.get(id(trial))
         return reader.diagnose_incomplete(trial) if reader is not None else 'evidence_missing'

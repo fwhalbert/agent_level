@@ -1,6 +1,7 @@
 """Read-only verification of explicitly selected local evidence; no code execution."""
 import hashlib
 import json
+import math
 import os
 import stat
 import xml.etree.ElementTree as ET
@@ -29,6 +30,18 @@ FIRST_DELIVERY_RESULTS = ('usable', 'needs_rework')
 
 def valid_label(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def valid_feedback(event, trial_id):
+    if not isinstance(event, dict) or event.get('trial_id') != trial_id or not valid_label(event.get('event_id')):
+        return False
+    verdict, stage, kind = (event.get(key) for key in ('first_delivery', 'stage', 'type'))
+    minutes = event.get('minutes')
+    return ((verdict is None or verdict in FIRST_DELIVERY_RESULTS)
+            and (verdict is not None or kind is not None)
+            and ((kind is None and stage is None and minutes is None)
+                 or (kind in INTERVENTION_TYPES and stage in INTERVENTION_STAGES))
+            and (minutes is None or type(minutes) in (float, int) and math.isfinite(minutes) and minutes >= 0))
 
 
 def registration_definition(task):
@@ -71,7 +84,6 @@ def valid_human_review(review):
             return False
         minutes = item.get('minutes')
         if minutes is not None:
-            import math
             if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes < 0:
                 return False
     if interventions and (count is None or sum(item['count'] for item in interventions) != count):
@@ -249,6 +261,14 @@ class EvidenceReader:
                         if key not in ('evidence_ref', 'evidence_sha256')}
             return valid_human_review(value) and value == expected
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            return False
+
+    def verify_feedback(self, trial, event):
+        try:
+            payload = {k: v for k, v in event.items() if k not in ('evidence_ref', 'evidence_sha256')}
+            return (valid_feedback(payload, trial['trial_id'])
+                    and json.loads(self.read(event['evidence_ref'], event['evidence_sha256'])) == payload)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             return False
 
     def diagnose_incomplete(self, trial):

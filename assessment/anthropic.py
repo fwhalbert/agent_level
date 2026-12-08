@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .history import render_history
-from .delivery import delivery_text, summarize_deliveries
+from .delivery import delivery_text, registered_scripts, summarize_deliveries
 from .references import ANTHROPIC_URL, METHOD_NOTE
-from .evidence import TASK_TYPES, valid_human_review
+from .evidence import TASK_TYPES, valid_feedback, valid_human_review
 
 IDENTITY = ('source', 'suite_id', 'suite_version', 'model', 'harness_version', 'task_id')
 # Defaults for legacy records that omitted effort. Keep this list narrow: unknown
@@ -95,6 +95,31 @@ def _delivery_detail(task, review, intervention_count, use_plan):
                                     count=item['count'], minutes=item.get('minutes'),
                                     suggested_check_ref=check_ref(item.get('suggested_check')))
                                for item in review.get('interventions', []) if item['count']])
+
+
+def script_references(task):
+    repo = task.get('repo')
+    return {_opaque('script', (repo, path)): path for path in registered_scripts(task.get('check_command'), repo)}
+
+
+def _apply_feedback(detail, trial, reader, review, diagnostics):
+    events = trial.get('feedback_events', [])
+    if not isinstance(events, list):
+        diagnostics['invalid_feedback_events'] += 1
+        return
+    seen = set()
+    for event in events:
+        if (not valid_feedback(event, trial['trial_id']) or not _text(event.get('evidence_ref'))
+                or _timestamp(event.get('recorded_at')) is None or event['event_id'] in seen
+                or reader is not None and not reader.verify_feedback(trial, event)):
+            diagnostics['invalid_feedback_events'] += 1
+            continue
+        seen.add(event['event_id'])
+        if not detail['first_delivery'] and event.get('first_delivery'):
+            detail['first_delivery'] = event['first_delivery']
+        if event.get('type') and review.get('human_interventions') is None:
+            detail['interventions'].append(dict(type=event['type'], stage=event['stage'], count=1,
+                                                minutes=event.get('minutes'), suggested_check_ref=None))
 
 
 def _standard_summary(task, frozen):
@@ -394,6 +419,11 @@ def assess(metrics, data=None, since=None, until=None, k=3, evidence_reader=None
                     task, (human_review or {}) if reliable_identity else {},
                     intervention_count if reliable_identity and intervention_recorded else None,
                     reliable_identity and (standard['frozen'] or evidence_reader is None))
+                if reliable_identity:
+                    detail = trial_diag['delivery']
+                    _apply_feedback(detail, trial, evidence_reader, human_review or {}, diagnostics)
+                    if standard['frozen']:
+                        detail['script_refs'] = sorted(script_references(task))
                 delivery_dates[trial_diag['trial_ref']] = (ts, _timestamp(human_review['reviewed_at']) if human_review else None)
             task_diag['trials'].append(trial_diag)
             for field, dest in (('duration_seconds', durations), ('human_interventions', interventions)):
