@@ -46,10 +46,14 @@ def valid_feedback(event, trial_id):
 
 def registration_definition(task):
     definition = {field: task.get(field) for field in REGISTRATION_FIELDS}
-    for field in ('issue', 'task_type', 'regression_check'):
+    for field in ('issue', 'task_type', 'regression_check', 'file_baseline'):
         if field in task:
             definition[field] = task[field]
     return definition
+
+
+def trace_scope(trial):
+    return {key: trial.get(key) for key in ('timestamp', 'session_ids')}
 
 
 def valid_human_review(review):
@@ -183,7 +187,7 @@ class EvidenceReader:
         return path
 
     @contextmanager
-    def _open(self, path):
+    def _open(self, path, size_limit=MAX_EVIDENCE_BYTES):
         # Traverse with directory FDs and O_NOFOLLOW to reject symlinks/races.
         fd = os.open(str(self.root), os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -193,7 +197,7 @@ class EvidenceReader:
             file_fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             with os.fdopen(file_fd, 'rb') as stream:
                 info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVIDENCE_BYTES:
+                if not stat.S_ISREG(info.st_mode) or (size_limit is not None and info.st_size > size_limit):
                     raise ValueError('invalid_evidence_file')
                 yield stream
         finally:
@@ -215,6 +219,13 @@ class EvidenceReader:
     def verify_file(self, ref, digest):
         """Check hash-only artifacts without retaining their output or transcript."""
         path = self._reference(ref, digest)
+        if self.file_digest(path) != digest:
+            raise ValueError('evidence_hash_mismatch')
+        return True
+
+    def file_digest(self, path):
+        if path.is_absolute() or not path.parts or '..' in path.parts:
+            raise ValueError('expected a repository-relative file')
         hasher, size = hashlib.sha256(), 0
         with self._open(path) as stream:
             while chunk := stream.read(65536):
@@ -222,9 +233,7 @@ class EvidenceReader:
                 if size > MAX_EVIDENCE_BYTES:
                     raise ValueError('invalid_evidence_file')
                 hasher.update(chunk)
-        if hasher.hexdigest() != digest:
-            raise ValueError('evidence_hash_mismatch')
-        return True
+        return hasher.hexdigest()
 
     def verify_registration(self, task):
         registration = task.get('acceptance_registration')
@@ -245,7 +254,9 @@ class EvidenceReader:
                     or not isinstance(value.get('frozen_at'), str)
                     or not isinstance(task.get('trials'), list)
                     or any(not isinstance(trial, dict) or trial.get('acceptance_registration') != registration
-                           for trial in task['trials'])):
+                           for trial in task['trials'])
+                    or ('trace_scope' in value and (len(task['trials']) != 1
+                        or value['trace_scope'] != trace_scope(task['trials'][0])))):
                 raise ValueError('registration_mismatch')
             return True, None
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):

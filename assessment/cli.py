@@ -22,16 +22,20 @@ def main(argv=None):
     commands.add_parser('setup', help='Reference this checkout in Codex global instructions')
     commands.add_parser('doctor', help='Check local task evidence collection')
     commands.add_parser('retrospective', help='Review first deliveries, human input and regression checks')
+    commands.add_parser('safety-review', help='Review Claude task timelines and safety signals offline')
     if args and args[0] in ('-h', '--help', '--version'):
         parser.parse_args(args)
         return 0
     command = 'assess'
     if args and not args[0].startswith('-'):
         command = args.pop(0)
-        if command not in ('assess', 'record', 'compare', 'setup', 'doctor', 'retrospective'):
+        if command not in ('assess', 'record', 'compare', 'setup', 'doctor', 'retrospective', 'safety-review'):
             parser.error(f'unknown command: {command}')
     if command == 'record':
         return agent_level_record.main(args)
+    if command == 'safety-review':
+        from .safety_review import main as safety_review
+        return safety_review(args)
     if command in ('doctor', 'retrospective'):
         return agent_level_record.main([command, *args])
     if command == 'setup':

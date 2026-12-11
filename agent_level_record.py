@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from assessment.evidence import (MAX_EVIDENCE_BYTES, TASK_TYPES, EvidenceReader,
                                  FIRST_DELIVERY_RESULTS, INTERVENTION_STAGES, INTERVENTION_TYPES,
-                                 registration_definition, valid_feedback, valid_human_review, valid_label)
+                                 registration_definition, trace_scope, valid_feedback, valid_human_review, valid_label)
 from assessment.collection import load_project_evals, record_store, records_directory
 
 
@@ -50,6 +50,22 @@ def write_json(directory, name, value):
     finally:
         temporary.unlink(missing_ok=True)
     return {'evidence_ref': name, 'evidence_sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def file_snapshot(repo, names):
+    reader = EvidenceReader(repo) if Path(repo).is_dir() and not Path(repo).is_symlink() else None
+    snapshot = {}
+    for name in names:
+        path = Path(name)
+        if path.is_absolute() or not path.parts or '..' in path.parts or '.git' in path.parts:
+            raise ValueError('observe-file requires a repository-relative worktree file')
+        try:
+            snapshot[str(path)] = reader.file_digest(path) if reader else 'unknown'
+        except FileNotFoundError:
+            snapshot[str(path)] = 'absent'
+        except (OSError, ValueError):
+            snapshot[str(path)] = 'unknown'
+    return snapshot
 
 
 def start(args):
@@ -87,6 +103,7 @@ def start(args):
         raise ValueError('session IDs must not be empty')
     session_id = os.environ.get(SESSION_ENV[args.source], '').strip()
     session_ids = args.session_id or ([session_id] if session_id else [])
+    baseline = file_snapshot(repo, args.observe_file) if args.observe_file else {}
     store = record_store(workspace, records_directory(args.records_dir), create=True)
     task_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
     directory = store / task_id
@@ -107,7 +124,11 @@ def start(args):
         task['task_type'] = args.task_type
     if args.regression_check is not None:
         task['regression_check'] = args.regression_check.strip()
+    if baseline:
+        task['file_baseline'] = baseline
     frozen = dict(kind='acceptance_registration', frozen_at=now(), definition=registration_definition(task))
+    if args.source == 'claude':
+        frozen['trace_scope'] = trace_scope(task['trials'][0])
     task['acceptance_registration'] = write_json(directory, 'registration.json', frozen)
     task['trials'][0]['acceptance_registration'] = dict(task['acceptance_registration'])
     write_json(directory, 'results.json', dict(schema_version='1.1', collector='daily-v1', tasks=[task]))
@@ -202,6 +223,8 @@ def finish(args):
         reason = (args.reason or ('interruption' if trial['status'] == 'grading'
                                   else 'verification_unavailable')) if args.unknown else None
         started = time.monotonic()
+        if task.get('file_baseline') and task.get('acceptance_registration'):
+            journal['files_before_check'] = file_snapshot(task['repo'], task['file_baseline'])
         if args.unknown:
             trial['status'] = 'interrupted'
         else:
@@ -232,6 +255,8 @@ def finish(args):
                           'output_limit' if error == 'acceptance output exceeds evidence size limit' else
                           'evidence_missing')
             trial['status'] = 'error' if error else 'completed'
+        if 'files_before_check' in journal and not args.unknown:
+            journal['files_after_check'] = file_snapshot(task['repo'], task['file_baseline'])
         journal.update(finished_at=now(), exit_code=exit_code, timed_out=timed_out, error=error,
                        failure_reason=reason)
         if reason:
@@ -504,6 +529,8 @@ def main(argv=None):
     begin.add_argument('--criteria-reviewer', default='unknown')
     begin.add_argument('--criteria-review-ref', default='unknown')
     begin.add_argument('--session-id', action='append', default=[], help='override the session environment; repeat for multi-session work')
+    begin.add_argument('--observe-file', action='append', default=[], metavar='PATH',
+                       help='fingerprint a repository-relative file at registration and acceptance; repeat for more files')
     begin.add_argument('--template', choices=tuple(TEMPLATES), help='freeze a versioned acceptance template alongside task criteria')
     begin.add_argument('--issue', help='shared issue identifier for separate attempts')
     begin.add_argument('--task-type', choices=TASK_TYPES, help='group similar deliveries in retrospectives')
